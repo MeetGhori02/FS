@@ -72,18 +72,27 @@ async function api(path,body){
   }
   return result;
 }
-function login(setup){
+function login(setup,isSignup=false){
   document.body.className='loggedOut';
   $('side').replaceChildren();$('content').replaceChildren();roster.length=0;records.clear();savedDates.clear();
-  $('shell').innerHTML=`<div class="auth"><section>${brand}<h1>${setup?'Set up your school':token?'Student sign-in':'Welcome back'}</h1>
-  <p>${setup?'Create the first administrator account.':scanIntent?groups[scanIntent.team]+' · '+scanIntent.day+' · '+scanIntent.period+' break. Sign in to mark yourself present.':'Sign in to your Rollcall workspace.'}</p>
-  <form id="login">${setup?input('name','Administrator name'):''}${input('login',token?'Student sign-in ID':'Account or student ID','text','required autocomplete="username"')}
-  ${input('password',setup?'Password (12 or more characters)':'Password','password','required autocomplete="'+(setup?'new':'current')+'-password"')}
-  <div id="pairing" role="status" hidden></div><button>${setup?'Create administrator':token?'Sign in and mark present':'Sign in'}</button></form></section></div>`;
+  const mode=setup?'setup':(!token&&isSignup)?'signup':'signin';
+  const tabs=!setup&&!token?`<div class="buttons" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;background:var(--bg);padding:4px;border-radius:12px;border:1px solid var(--line)">
+    <button type="button" id="tabSignin" class="${mode==='signin'?'':'ghost'}" style="border:0">Sign in</button>
+    <button type="button" id="tabSignup" class="${mode==='signup'?'':'ghost'}" style="border:0">Admin sign up</button>
+  </div>`:'';
+  $('shell').innerHTML=`<div class="auth"><section>${brand}
+  ${tabs}
+  <h1>${mode==='setup'?'Set up your school':mode==='signup'?'Create admin account':token?'Student sign-in':'Welcome back'}</h1>
+  <p>${mode==='setup'?'Create the first administrator account.':mode==='signup'?'Register a new administrator account to manage Rollcall.':scanIntent?groups[scanIntent.team]+' · '+scanIntent.day+' · '+scanIntent.period+' break. Sign in to mark yourself present.':'Sign in to your Rollcall workspace.'}</p>
+  <form id="login">${mode!=='signin'?input('name','Administrator name'):''}${input('login',token?'Student sign-in ID':'Account or student ID','text','required autocomplete="username"')}
+  ${input('password',mode!=='signin'?'Password (12 or more characters)':'Password','password','required '+(mode!=='signin'?'minlength="12" maxlength="128" ':'')+'autocomplete="'+(mode!=='signin'?'new':'current')+'-password"')}
+  <div id="pairing" role="status" hidden></div><button>${mode==='setup'?'Create administrator':mode==='signup'?'Sign up as admin':token?'Sign in and mark present':'Sign in'}</button></form></section></div>`;
+  if($('tabSignin'))$('tabSignin').onclick=()=>login(false,false);
+  if($('tabSignup'))$('tabSignup').onclick=()=>login(false,true);
   $('login').onsubmit=async e=>{
     e.preventDefault();const b=e.submitter;b.disabled=true;
     try{
-      const credentials={...Object.fromEntries(new FormData(e.target)),setup};
+      const credentials={...Object.fromEntries(new FormData(e.target)),setup:mode==='setup',signup:mode==='signup'};
       const result=await api('login',credentials);
       if(result.pairing){
         $('pairing').hidden=false;
@@ -107,7 +116,7 @@ function login(setup){
       notify(err.message,true);
       $('pairing').hidden=true;
       for(const el of e.target.querySelectorAll('input'))el.readOnly=false;
-      if(!setup)b.textContent=token?'Sign in and mark present':'Sign in';
+      if(mode==='signin')b.textContent=token?'Sign in and mark present':'Sign in';
     }finally{b.disabled=false}
   };
 }

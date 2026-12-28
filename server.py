@@ -192,6 +192,10 @@ def login():
         if not setup_allowed():
             abort(403,'Setup is only available on the server before the first sign-in.')
         run("INSERT INTO users(login,name,role,password,created) VALUES(?,?,'admin',?,?)",login,field('name'),password(),now())
+    elif g.body.get('signup'):
+        if not (g.local or ALLOW_REMOTE_ADMIN):
+            abort(403,'Admin sign up is only available on the host computer.')
+        run("INSERT INTO users(login,name,role,password,created) VALUES(?,?,'admin',?,?)",login,field('name'),password(),now())
     run('DELETE FROM attempts WHERE ts<?',now()-300)
     if one('SELECT count(*) n FROM attempts WHERE login=? OR ip=?',login.lower(),g.ip)['n']>=20:
         abort(429,'Too many attempts. Wait five minutes.')
