@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: rollcall
+    runtime: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: python server.py
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: ATTENDANCE_DATA
+        value: /var/data
+      - key: ATTENDANCE_ALLOW_REMOTE_ADMIN
+        value: "1"
+      - key: ATTENDANCE_TRUST_PROXY
+        value: "1"
+    disk:
+      name: rollcall-data
+      mountPath: /var/data
+      sizeGB: 1
