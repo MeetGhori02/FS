@@ -466,14 +466,24 @@ continuations=URLSafeSerializer(secret.read_bytes(),salt='scan-sign-in',signer_k
 def scan_start():
     try:
         sid,generation,slot=signer.loads(field('token',512))
-    except BadData:
+    except (BadData,ValueError,TypeError):
         abort(400,'Invalid attendance code.')
     s=session_by_id(sid)
     if not live(s) or generation!=s['generation'] or slot!=now()//s['ttl']:
-        abort(410,'This code has expired. Scan the current QR code.')
+        abort(410,'This code has already been used or expired. Scan the current QR code.')
+    # Atomically claim this QR code so the admin screen rotates immediately
+    # and no other user can open the same code.
+    claimed=run("UPDATE sessions SET generation=generation+1 WHERE id=? AND generation=? AND state='active' AND deadline>?",
+                sid,generation,now()).rowcount
+    if not claimed:
+        abort(410,'This code has already been scanned. Scan the current QR code.')
     cookie=request.cookies.get('device') or secrets.token_urlsafe(32)
+    device=digest(cookie)
+    tid=secrets.token_urlsafe(16)
     deadline=min(now()+180,s['deadline'])
-    response=jsonify(ticket=continuations.dumps([sid,generation,digest(cookie),deadline]),
+    run('DELETE FROM tickets WHERE deadline<=?',now()-3600)
+    run('INSERT INTO tickets(id,session_id,device,deadline,used) VALUES(?,?,?,?,0)',tid,sid,device,deadline)
+    response=jsonify(ticket=continuations.dumps([tid,sid,generation,device,deadline]),
                      day=s['day'],team=s['team'],period=s['period'])
     response.set_cookie('device',cookie,max_age=31536000,httponly=True,secure=not g.local,samesite='Lax')
     return response
@@ -520,18 +530,27 @@ def check():
     if one('SELECT count(*) n FROM scans WHERE user_id=? AND ts>?',uid,now()-60)['n']>=12:
         abort(429,'Wait a minute before scanning again.')
     ticket=field('ticket',512,True)
+    tid=None
     try:
         if ticket:
-            sid,gen,bound,deadline=continuations.loads(ticket)
+            tid,sid,gen,bound,deadline=continuations.loads(ticket)
             if bound!=device or not cookie or deadline<=now():
                 reject('Sign-in window expired. Scan the current QR code.',410)
+            trow=one('SELECT * FROM tickets WHERE id=?',tid)
+            if not trow or trow['used'] or trow['session_id']!=sid or trow['device']!=device or trow['deadline']<=now():
+                reject('This code has already been used or expired. Scan the current QR code.',410)
         else:
             sid,gen,slot=signer.loads(field('token',512))
-    except BadData:
+    except (BadData,ValueError,TypeError):
         reject('Invalid QR code.',403,True)
     s=session_by_id(sid)
-    if not live(s) or gen!=s['generation'] or (not ticket and slot!=now()//s['ttl']):
+    if not live(s) or (not ticket and (gen!=s['generation'] or slot!=now()//s['ttl'])):
         reject('Code expired or session unavailable. Scan the current code.',410)
+    if not ticket:
+        claimed=run("UPDATE sessions SET generation=generation+1 WHERE id=? AND generation=? AND state='active' AND deadline>?",
+                    sid,gen,now()).rowcount
+        if not claimed:
+            reject('This code has already been scanned. Scan the current QR code.',410)
     d=s['day']
     period=s['period']
     if not enrolled(g.user,d) or team_on(g.user,d)!=s['team'] or g.user['team']!=s['team']:
@@ -547,6 +566,10 @@ def check():
                  AND sessions.day=? AND sessions.period=? LIMIT 1""",uid,d,period)
     if prior or (record and (record[period] or record['finished'])):
         reject(f'Your attendance is already marked for {d} · {period} break.',409)
+    if tid:
+        closed=run('UPDATE tickets SET used=1 WHERE id=? AND used=0',tid).rowcount
+        if not closed:
+            reject('This code has already been used. Scan the current QR code.',410)
     if one('SELECT id FROM scans WHERE session_id=? AND ip=? AND user_id!=? AND result=?',sid,g.ip,uid,'Present'):
         event('Alert','Shared IP address. Check for shared Wi-Fi before taking action.',sid,uid)
     if one("SELECT id FROM scans WHERE user_id=? AND ip!=? AND ts>? AND result='Present'",uid,g.ip,now()-600):

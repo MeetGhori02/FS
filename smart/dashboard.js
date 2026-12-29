@@ -977,11 +977,19 @@ document.addEventListener('click',async e=>{
 
 window.addEventListener('pagehide',stopCamera);
 window.addEventListener('hashchange',()=>{if(location.hash.startsWith('#check='))location.reload()});
-setInterval(()=>{if(data?.user&&!document.hidden&&!$('modal').open&&view!=='scan')refresh(true)},3000);
+let lastPoll=0;
+setInterval(()=>{
+  if(!data?.user||document.hidden||$('modal').open||view==='scan')return;
+  const interval=view==='qr'?1000:3000;
+  if(Date.now()-lastPoll>=interval){lastPoll=Date.now();refresh(true)}
+},500);
 setInterval(tick,500);
 async function launch(){
   if(token){
-    try{scanIntent=await api('scan-start',{token})}
+    try{
+      scanIntent=await api('scan-start',{token});
+      history.replaceState(null,'',location.pathname);
+    }
     catch(e){
       document.body.className='loggedOut';
       $('shell').innerHTML='<div class="auth"><section>'+brand+'<h1>Scan again</h1><p>'+esc(e.message)+'</p><a class="download" href="/">Open dashboard</a></section></div>';
