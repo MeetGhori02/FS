@@ -388,6 +388,7 @@ def transfer():
             ids[old]=run("""INSERT INTO users(name,login,role,password,mobile,start,end,groups,created)
                 VALUES(?,?,'student','',?,?,?,?,?)""",p['name'],login,p.get('mobile',''),p.get('start',''),
                 p.get('end',''),json.dumps(changes),now()).lastrowid
+            run('INSERT OR IGNORE INTO id_login(student) VALUES(?)',ids[old])
         for d,m in g.body['days'].items():
             valid_day(d)
             for old,uid in ids.items():
