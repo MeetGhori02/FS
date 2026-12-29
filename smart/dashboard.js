@@ -231,10 +231,10 @@ async function refresh(poll=false){
   try{
     const d=await api('state');
     if(req!==serial)return;
-    const first=!data?.user;
+    const first=!view||!data?.user;
     if(!first&&d.user&&(data.user.id!==d.user.id||data.user.role!==d.user.role))return location.reload();
+    if(!d.user||(first&&token&&!justSignedIn&&d.user.role!=='admin')){data=d;stopCamera();$('modal').close();login(d.setup);return}
     data=d;
-    if(!d.user||(first&&token&&!justSignedIn&&d.user.role!=='admin')){stopCamera();$('modal').close();login(d.setup);return}
     offset=d.now-Date.now()/1000;
     if(first){
       view=admin()?'home':token?'scan':'profile';
@@ -469,12 +469,14 @@ async function verify(code){
   }
   try{
     const r=await api('check',payload);
-    await refresh(true);
-    result.innerHTML=`<div class="success-banner" style="padding:18px;font-size:15px">✓ Your present is successfully added!<br><small>${groups[r.team]} · ${r.day} · ${r.period} break · ${when(r.ts)}</small></div>
+    result.innerHTML=`<div class="success-banner" style="padding:18px;font-size:15px">✓ Your attendance is marked!<br><small>${groups[r.team]} · ${r.day} · ${r.period} break · ${when(r.ts)}</small></div>
       <div class="buttons" style="margin-top:12px">${btn('My attendance','nav','profile','soft')}</div>`;
+    notify('Your attendance is marked! ('+groups[r.team]+' · '+r.period+' break)');
+    await refresh(true);
   }catch(e){
     result.innerHTML=`<div class="warning" style="padding:18px;font-size:15px">${esc(e.message)}</div>
       <div class="buttons" style="margin-top:12px">${btn('My attendance','nav','profile','soft')}</div>`;
+    notify(e.message,true);
     if($('scanControls'))$('scanControls').hidden=e.status===409;
   }
 }
