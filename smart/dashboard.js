@@ -51,7 +51,7 @@ const progressBar=(title,n,count,tone='')=>{
   return `<div class="bar"><div class="flex"><b>${esc(title)}</b><span>${n} / ${count} · ${pct(n,count)}</span></div><div class="progress-track"><div class="progress-fill ${tone}" style="width:${p}%"></div></div></div>`;
 };
 
-let data, view='', sid=0, period='day', day=localDay(), pending=null, stream, timer, serial=0, qrKey='', offset=0;
+let data, view='', sid=0, period='day', day=localDay(), pending=null, stream, timer, serial=0, qrKey='', offset=0, dailySession='';
 let token=location.hash.startsWith('#check=')?location.hash.slice(7):'';
 let scanIntent=null,justSignedIn=false;
 let filterTeam='',filterPerson='',filterMonth='',taskMode='',search='',taskTeam='',taskPerson='',busy=false;
@@ -222,7 +222,8 @@ function layout(){
   $('dateChip').hidden=!['sheet','attendance','people'].includes(view);
   $('globalSearch').parentElement.hidden=!admin();
   $('hdrActions').innerHTML=admin()?(btn('Start QR','nav','qr','soft','qr')+btn('New task','task','','','plus')):btn('Scan QR','nav','scan','','scan');
-  $('dailyPage').hidden=view!=='attendance';
+  const hasCustomDaily=view==='attendance'&&dayCustomSessions(activeDate,group).length>0;
+  $('dailyPage').hidden=view!=='attendance'||hasCustomDaily;
   $('sheetPage').hidden=view!=='sheet';
   renderNotifs();
 }
@@ -272,7 +273,11 @@ function drawView(poll=false){
   if(view==='qr')return qrPage(poll);
   const run=()=>{
     root.replaceChildren();
-    if(view==='attendance')return render();
+    if(view==='attendance'){
+      const custom=dayCustomSessions(activeDate,group);
+      if(custom.length){$('dailyPage').hidden=true;root.innerHTML=dailyCustomPage(custom);return;}
+      $('dailyPage').hidden=false;return render();
+    }
     if(view==='sheet'){showHistory();root.innerHTML=attendanceReport();return}
     if(view==='scan')return scanPage();
     if(view==='people')root.innerHTML='<div id="pendingDevices">'+deviceRequests()+'</div>'+peoplePage();
@@ -631,6 +636,108 @@ const markOf=(m,k,id)=>m[k].includes(id)?'Present':m.recorded[k].includes(id)?'A
 const badge=v=>'<span class="tag '+(v==='Present'||v==='Completed'?'green':v==='Absent'?'red':'amber')+'">'+esc(v)+'</span>';
 function personSelect(id,key){return options(key,'Student',[['','All students'],...roster.map(p=>[p.id,p.name+' · '+p.personId])],id);}
 
+function dayCustomSessions(d,t){
+  return (data?.daySessions||[]).filter(s=>s.name&&(!d||s.day===d)&&(!t||s.team===t));
+}
+function sessionMarkMap(){
+  const map=new Map();
+  for(const m of (data?.sessionMarks||[])){
+    map.set(m.session_id+':'+m.student,m.present?1:0);
+  }
+  return map;
+}
+function dailyCustomPage(custom){
+  const list=members(activeDate,group).sort(byNameId);
+  const selected=dailySession&&custom.some(s=>String(s.id)===String(dailySession))?custom.filter(s=>String(s.id)===String(dailySession)):custom;
+  const sm=sessionMarkMap();
+  const teamTabs=`<div class="buttons" style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:14px;background:var(--bg);padding:4px;border-radius:12px;border:1px solid var(--line)">
+    ${Object.entries(groups).map(([k,label])=>`<button type="button" class="${group===k?'':'ghost'}" style="border:0" data-action="dailyTeam" data-value="${k}">${label} <span class="tag neutral" style="margin-left:4px">${members(activeDate,k).length}</span></button>`).join('')}
+  </div>`;
+  const sessionBar=custom.length>1?`<div class="filter-bar" style="margin-bottom:12px">
+    <label>Session<select name="dailySession">
+      <option value="" ${!dailySession?'selected':''}>All sessions (${custom.length})</option>
+      ${custom.map(s=>`<option value="${s.id}" ${String(dailySession)===String(s.id)?'selected':''}>${esc(s.name)}</option>`).join('')}
+    </select></label>
+  </div>`:'';
+  const counters=selected.map(s=>{
+    const present=list.filter(p=>sm.get(s.id+':'+p.id)===1).length;
+    return `<div class="kpi"><div class="muted" style="font-size:12px;font-weight:600">${esc(s.name)}</div><div style="font-size:20px;font-weight:800;margin-top:2px"><span style="color:var(--brand)">${present}</span> <span class="muted" style="font-size:13px;font-weight:500">of ${list.length} present</span></div></div>`;
+  }).join('');
+  const headCols=selected.map(s=>{
+    const allIn=list.length>0&&list.every(p=>sm.get(s.id+':'+p.id)===1);
+    return `<th scope="col" style="text-align:center">${esc(s.name)} <button type="button" class="link-btn" style="font-size:11px;margin-left:4px" data-action="smarkAll" data-value="${s.id}:${allIn?0:1}">${allIn?'Clear':'Mark all'}</button></th>`;
+  }).join('');
+  const bodyRows=list.map((p,i)=>{
+    const checks=selected.map(s=>{
+      const checked=sm.get(s.id+':'+p.id)===1;
+      return `<td style="text-align:center"><input type="checkbox" ${checked?'checked':''} data-action="smark" data-value="${s.id}:${p.id}:${checked?0:1}" aria-label="${esc(p.name)} - ${esc(s.name)}"></td>`;
+    }).join('');
+    return `<tr><td>${i+1}</td><td><div style="display:flex;align-items:center;gap:10px"><div class="avatar ${group}">${initials(p.name)}</div><div><b>${esc(p.name)}</b><div class="muted" style="font-size:12px">ID: ${esc(p.personId)} · ${btn('Edit info','edit',p.id,'ghost')}</div></div></div></td>${checks}<td style="text-align:center">${btn('Remove','remove',p.id,'danger')}</td></tr>`;
+  }).join('');
+  return `<section class="panel">${teamTabs}
+    ${sessionBar}
+    <div class="section-head" style="margin-bottom:12px"><div style="display:flex;flex-wrap:wrap;gap:14px">${counters}</div>${btn('Add name','add','','','plus')}</div>
+    <div class="scroll"><table class="data"><thead><tr><th>No.</th><th>Name</th>${headCols}<th style="text-align:center">Remove</th></tr></thead><tbody>${bodyRows||'<tr><td colspan="'+(selected.length+3)+'" class="empty">No students in this team.</td></tr>'}</tbody></table></div>
+  </section>`;
+}
+
+function customExportData(){
+  const allCustom=(data?.daySessions||[]).filter(s=>s.name&&(!filterMonth||s.day.startsWith(filterMonth))&&(!filterTeam||s.team===filterTeam));
+  if(!allCustom.length)return null;
+  const sm=sessionMarkMap();
+  const names=[...new Set(allCustom.map(s=>s.name))];
+  const headers=['Date','No.','Name','ID','Mobile number','Group',...names];
+  const rows=[];
+  const dates=[...new Set(allCustom.map(s=>s.day))].sort().reverse();
+  for(const d of dates){
+    for(const k of Object.keys(groups)){
+      if(filterTeam&&filterTeam!==k)continue;
+      const daySes=allCustom.filter(s=>s.day===d&&s.team===k);
+      if(!daySes.length)continue;
+      const people=members(d,k).filter(p=>!filterPerson||p.id===+filterPerson).sort(byNameId);
+      if(!people.length)continue;
+      const tot=names.map(()=>0),taken=names.map(()=>0);
+      people.forEach((p,i)=>{
+        const vals=names.map((nm,j)=>{
+          const matching=daySes.filter(s=>s.name===nm);
+          if(!matching.length)return '—';
+          const marks=matching.map(s=>sm.get(s.id+':'+p.id));
+          if(marks.some(v=>v===1)){tot[j]++;taken[j]++;return 'Present';}
+          if(marks.some(v=>v===0)){taken[j]++;return 'Absent';}
+          return 'Unrecorded';
+        });
+        rows.push([d,i+1,p.name,p.personId,p.mobile||'',groups[k],...vals]);
+      });
+      rows.push([d,'','Total present','','',groups[k],...tot.map((v,j)=>taken[j]?v+' of '+people.length:'—')]);
+    }
+  }
+  return {headers,rows,names};
+}
+
+async function sessionExcelBuffer(title,exp){
+  const wb=new ExcelJS.Workbook();
+  const ws=wb.addWorksheet('Attendance');
+  ws.addRow([title]);
+  ws.getRow(1).font={bold:true,size:14,color:{argb:'FF493594'}};
+  ws.addRow(exp.headers);
+  const hr=ws.getRow(2);
+  hr.font={bold:true,color:{argb:'FFFFFFFF'}};
+  hr.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF493594'}};
+  for(const r of exp.rows){
+    const row=ws.addRow(r);
+    if(!r[1]){row.font={bold:true};row.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF4F2FF'}};}
+  }
+  ws.columns.forEach((col,i)=>{
+    col.width=i===0?12:i===1?6:i===2?22:i===3?16:i===4?15:i===5?15:16;
+  });
+  return wb.xlsx.writeBuffer();
+}
+
+function sessionCsvText(exp){
+  const q=v=>{const s=String(v??'');return /[",\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;};
+  return [exp.headers,...exp.rows].map(r=>r.map(q).join(',')).join('\r\n');
+}
+
 function attRows(){
   const rows=[];
   for(const d of [...new Set([...savedDates,activeDate])].sort().reverse()){
@@ -668,6 +775,16 @@ function trendSvg(days){
 }
 
 function attendanceReport(){
+  const exp=customExportData();
+  if(exp){
+    const dataRows=exp.rows.filter(r=>r[1]);
+    const vals=dataRows.flatMap(r=>r.slice(6)).filter(s=>s==='Present'||s==='Absent');
+    const rate=pct(vals.filter(x=>x==='Present').length,vals.length);
+    return `<section class="panel"><div class="section-head"><h2>Attendance report (session-wise)</h2><div class="buttons">${btn('Excel','attExcel','','excel','download')}${btn('CSV','attCsv','','soft','download')}</div></div>
+      <div class="filter-bar">${textField('month','Month',filterMonth,'','month')}${groupSelect(filterTeam,true,'filterTeam')}${personSelect(filterPerson,'filterPerson')}${btn('Clear','clear','','ghost')}</div>
+      <p class="muted" style="margin-bottom:8px"><b>${rate}</b> present across ${vals.length} recorded marks · ${exp.names.length} session column(s)</p>
+      ${table(['Date','Student','Team',...exp.names],dataRows.map(r=>[r[0],esc(r[2]),`<span class="tag ${r[5]==='Art & Craft'?'art':'fashion'}">${r[5]}</span>`,...r.slice(6).map(v=>v==='—'?'<span class="muted">—</span>':badge(v))]))}</section>`;
+  }
   const rows=attRows().filter(r=>r[1]);
   const vals=rows.flatMap(r=>r.slice(6)).filter(s=>s!=='Unrecorded');
   const rate=pct(vals.filter(x=>x==='Present').length,vals.length);
@@ -903,6 +1020,7 @@ document.addEventListener('change',async e=>{
     return;
   }
   switch(name){
+    case 'dailySession':dailySession=value;break;
     case 'peopleTeam':filterTeam=value;break;
     case 'filterTeam':filterTeam=value;break;
     case 'filterPerson':filterPerson=value;break;
@@ -973,9 +1091,26 @@ document.addEventListener('click',async e=>{
       const task=data.tasks.find(x=>x.id===+$('smartForm').dataset.task);
       return workForm(task,task.members.find(m=>m.id===+v));
     }
+    if(a==='dailyTeam'){group=v;dailySession='';layout();return drawView()}
+    if(a==='smark'){
+      const [sId,stuId,val]=v.split(':').map(Number);
+      return act('session-mark',{session_id:sId,action:'one',student:stuId,present:val});
+    }
+    if(a==='smarkAll'){
+      const [sId,val]=v.split(':').map(Number);
+      return act('session-mark',{session_id:sId,action:'all',present:val});
+    }
     if(a==='clear'){filterTeam=filterPerson=filterMonth='';return drawView()}
-    if(a==='attExcel')fileDownload(await attendanceWorkbook(filterMonth||'Filtered attendance',attRows()).xlsx.writeBuffer(),'attendance-report.xlsx');
-    if(a==='attCsv')fileDownload('\uFEFF'+csvText(null,attRows()),'attendance-report.csv');
+    if(a==='attExcel'){
+      const exp=customExportData();
+      if(exp)return fileDownload(await sessionExcelBuffer(filterMonth||'Session-wise attendance',exp),'attendance-report.xlsx');
+      return fileDownload(await attendanceWorkbook(filterMonth||'Filtered attendance',attRows()).xlsx.writeBuffer(),'attendance-report.xlsx');
+    }
+    if(a==='attCsv'){
+      const exp=customExportData();
+      if(exp)return fileDownload('\uFEFF'+sessionCsvText(exp),'attendance-report.csv');
+      return fileDownload('\uFEFF'+csvText(null,attRows()),'attendance-report.csv');
+    }
     if(a==='taskExcel')fileDownload(await taskBook().xlsx.writeBuffer(),'tasks.xlsx');
   }catch(err){notify(err.message,true)}
 });

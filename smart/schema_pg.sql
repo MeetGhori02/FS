@@ -143,3 +143,10 @@ CREATE TABLE IF NOT EXISTS tickets(
  deadline BIGINT NOT NULL,
  used INTEGER DEFAULT 0
 );
+
+CREATE TABLE IF NOT EXISTS session_marks(
+ session_id INTEGER REFERENCES sessions(id),
+ student INTEGER REFERENCES users(id),
+ present INTEGER NOT NULL,
+ PRIMARY KEY(session_id,student)
+);

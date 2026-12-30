@@ -471,6 +471,39 @@ def mark():
     audit_change('Attendance '+action,[d,t,changes])
     return jsonify(ok=True)
 
+def upsert_session_mark(sid,uid,val):
+    if USE_PG:
+        run('''INSERT INTO session_marks(session_id,student,present) VALUES(?,?,?)
+               ON CONFLICT (session_id,student) DO UPDATE SET present=EXCLUDED.present''',sid,uid,val)
+    else:
+        run('INSERT OR REPLACE INTO session_marks(session_id,student,present) VALUES(?,?,?)',sid,uid,val)
+
+@app.post('/api/session-mark')
+def session_mark():
+    require('admin')
+    sid=number('session_id')
+    s=session_by_id(sid)
+    action=choice('action',('one','all'))
+    val=number('present',0,1)
+    d,team=s['day'],s['team']
+    ids=[u['id'] for u in roster_for(d,team)]
+    if not ids: abort(400,'No students in this group.')
+    if action=='one':
+        target=number('student')
+        if target not in ids: abort(409,'Student changed teams. Refresh and retry.')
+        targets=[target]
+    else:
+        targets=ids
+    for uid in targets:
+        upsert_session_mark(sid,uid,val)
+        if val==1:
+            insert_ignore('INSERT INTO days(day,student) VALUES(?,?)',d,uid)
+            record=one('SELECT before,after FROM days WHERE day=? AND student=?',d,uid)
+            col='before' if not record or record['before']!=1 else 'after'
+            run(f'UPDATE days SET {col}=1 WHERE day=? AND student=?',d,uid)
+    audit_change('Session attendance '+action,[sid,s.get('name') or s['period'],len(targets),val])
+    return jsonify(ok=True)
+
 @app.post('/api/session')
 def change_session():
     require('admin')
@@ -647,6 +680,7 @@ def check():
         target_col='after'
     run(f'UPDATE days SET {target_col}=1 WHERE day=? AND student=?',d,uid)
     log('Present')
+    upsert_session_mark(sid,uid,1)
     event('Check-in',f'{d} {label} changed to present',sid,uid)
     return jsonify(day=d,period=period,session=sname,team=s['team'],ts=now(),name=g.user['name'],login=g.user['login'])
 
@@ -819,11 +853,15 @@ def state():
             sessionHistory=rows("""SELECT s.id,s.day,s.team,s.period,s.name,s.state,s.deadline,s.ttl,
                 (SELECT count(*) FROM scans WHERE session_id=s.id AND result='Present') scanned
                 FROM sessions s ORDER BY s.id DESC LIMIT 50"""),
+            daySessions=rows('SELECT id,day,team,period,name,state FROM sessions ORDER BY id ASC'),
+            sessionMarks=rows('SELECT session_id,student,present FROM session_marks'),
             events=rows('SELECT * FROM events ORDER BY id DESC LIMIT 200'),
             alerts=rows("SELECT * FROM events WHERE kind='Alert' ORDER BY id DESC LIMIT 20"),
             scans=rows('SELECT * FROM scans ORDER BY id DESC LIMIT 100'))
     else:
         out['days']=rows('SELECT * FROM days WHERE student=?',g.user['id'])
+        out['daySessions']=rows('SELECT id,day,team,period,name,state FROM sessions WHERE team=? ORDER BY id ASC',g.user['team'])
+        out['sessionMarks']=rows('SELECT session_id,student,present FROM session_marks WHERE student=?',g.user['id'])
     return jsonify(out)
 
 @app.get('/api/report.pdf')
