@@ -487,8 +487,12 @@ def change_session():
             period=choice('period',PERIODS)
             run("UPDATE sessions SET state='stopped' WHERE day=? AND team=? AND period=?",d,team,period)
         if not roster_for(d,team): abort(400,'Add participants to this team first.')
+        raw_min=g.body.get('minutes')
+        raw_ttl=g.body.get('ttl')
+        deadline=now()+60*number('minutes',1,480) if raw_min not in (None,'') else now()+365*86400
+        ttl=number('ttl',15,180) if raw_ttl not in (None,'') else 0
         sid=insert_id("""INSERT INTO sessions(team,day,period,deadline,ttl,state,name)
-                VALUES(?,?,?,?,?,'active',?)""",team,d,period,now()+60*number('minutes',1,480),number('ttl',15,180),sname)
+                VALUES(?,?,?,?,?,'active',?)""",team,d,period,deadline,ttl,sname)
     else:
         sid=number('id')
         s=session_by_id(sid)
@@ -508,7 +512,7 @@ def live(s):
     return s['state']=='active' and now()<s['deadline']
 
 def qr_value(s):
-    slot=now()//s['ttl']
+    slot=now()//s['ttl'] if s['ttl'] else 0
     return signer.dumps([s['id'],s['generation'],slot])
 
 # A valid camera scan may need time for sign-in and first-device approval.
@@ -522,7 +526,7 @@ def scan_start():
     except (BadData,ValueError,TypeError):
         abort(400,'Invalid attendance code.')
     s=session_by_id(sid)
-    if not live(s) or generation!=s['generation'] or slot!=now()//s['ttl']:
+    if not live(s) or generation!=s['generation'] or (s['ttl'] and slot!=now()//s['ttl']):
         abort(410,'This code has already been used or expired. Scan the current QR code.')
     # Atomically claim this QR code so the admin screen rotates immediately
     # and no other user can open the same code.
@@ -533,7 +537,7 @@ def scan_start():
     cookie=request.cookies.get('device') or secrets.token_urlsafe(32)
     device=digest(cookie)
     tid=secrets.token_urlsafe(16)
-    deadline=min(now()+180,s['deadline'])
+    deadline=min(now()+(600 if not s['ttl'] else 180),s['deadline'])
     run('DELETE FROM tickets WHERE deadline<=?',now()-3600)
     run('INSERT INTO tickets(id,session_id,device,deadline,used) VALUES(?,?,?,?,0)',tid,sid,device,deadline)
     response=jsonify(ticket=continuations.dumps([tid,sid,generation,device,deadline]),
@@ -597,7 +601,7 @@ def check():
     except (BadData,ValueError,TypeError):
         reject('Invalid QR code.',403,True)
     s=session_by_id(sid)
-    if not live(s) or (not ticket and (gen!=s['generation'] or slot!=now()//s['ttl'])):
+    if not live(s) or (not ticket and (gen!=s['generation'] or (s['ttl'] and slot!=now()//s['ttl']))):
         reject('Code expired or session unavailable. Scan the current code.',410)
     if not ticket:
         claimed=run("UPDATE sessions SET generation=generation+1 WHERE id=? AND generation=? AND state='active' AND deadline>?",

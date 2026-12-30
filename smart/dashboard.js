@@ -511,9 +511,7 @@ async function camera(){
 function startQR(){
   form('Start QR attendance',`<p class="muted">Date: <b>${data.today}</b> (Today)</p>`+groupSelect(group)+
     textField('name','Session name','','placeholder="Enter any session name" maxlength="80" required')+
-    textField('minutes','Session duration in minutes',20,'min="1" max="480" required','number')+
-    textField('ttl','Rotate QR every (seconds)',45,'min="15" max="180" required','number')+
-    '<p class="muted">Starting another session with the same name for today and team closes its old QR code.</p>',
+    '<p class="muted">The QR code automatically changes after each student scans it. Click End session when finished.</p>',
     async v=>{sid=(await api('session',{...v,day:data.today,action:'start'})).id;group=v.team;activeDate=dateInput.value=data.today;loadDayLabel()},'Start session');
 }
 
@@ -570,10 +568,10 @@ function qrPage(poll){
       ${data.local?'<p class="warning" style="margin-top:14px">Local testing only. Connect a reachable HTTPS address before using phones.</p>':''}
     </section>
     <section class="panel"><div class="section-head"><h2>Saved QR session history</h2><span class="muted">${hist.length} sessions</span></div>
-      ${table(['Date','Team','Session','Scanned','Status','Ends / Ended'],hist.map(h=>{
+      ${table(['Date','Team','Session','Scanned','Status'],hist.map(h=>{
         const st=h.state==='stopped'?'Stopped':h.deadline<=Math.floor(Date.now()/1000+offset)?'Expired':h.state;
         const tagCls=st==='active'?'green':st==='paused'?'amber':'neutral';
-        return [h.day,`<span class="tag ${h.team}">${groups[h.team]}</span>`,esc(sessionLabel(h)),`<b>${h.scanned}</b>`,`<span class="tag ${tagCls}">${esc(st)}</span>`,when(h.deadline)];
+        return [h.day,`<span class="tag ${h.team}">${groups[h.team]}</span>`,esc(sessionLabel(h)),`<b>${h.scanned}</b>`,`<span class="tag ${tagCls}">${esc(st)}</span>`];
       }))}</section>`;
     $('board').dataset.key=key;
     if(!data.local&&$('phoneStatusWrap')){
@@ -614,19 +612,19 @@ function tick(){
   if(!$('qrImage'))return;
   if(!ready){
     $('qrImage').hidden=true;
-    $('clock').textContent='QR display paused. The session timer is still running.';
+    $('clock').textContent='QR display paused. Waiting for student portal…';
     qrKey='';
     return;
   }
   const s=data.sessions.find(x=>x.id===sid),t=Math.floor(Date.now()/1000+offset);
   const img=$('qrImage');
   if(!s||s.deadline<=t||s.state!=='active'){img.hidden=true;$('clock').textContent=s?.state==='paused'?'Session paused':'Session closed';return}
-  const key=s.id+'-'+s.generation+'-'+Math.floor(t/s.ttl);
+  const key=s.ttl?s.id+'-'+s.generation+'-'+Math.floor(t/s.ttl):s.id+'-'+s.generation;
   if(qrKey!==key){
     qrKey=key;img.hidden=true;img.onload=()=>{if(qrKey===key)img.hidden=false};img.onerror=()=>qrKey='';
     img.src='/api/qr/'+sid+'?v='+key;
   }
-  $('clock').textContent='Code expires in '+Math.min(s.ttl-t%s.ttl,s.deadline-t)+'s · '+Math.ceil((s.deadline-t)/60)+' min remaining';
+  $('clock').textContent=s.ttl?'Code expires in '+Math.min(s.ttl-t%s.ttl,s.deadline-t)+'s · '+Math.ceil((s.deadline-t)/60)+' min remaining':'Rotates automatically after each scan';
 }
 
 const markOf=(m,k,id)=>m[k].includes(id)?'Present':m.recorded[k].includes(id)?'Absent':'Unrecorded';
