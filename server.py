@@ -304,9 +304,9 @@ def team_on(u,d):
     return changes.get(max((k for k in changes if k<=d),default=''),'art')
 
 def students():
-    return rows("""SELECT u.id,u.login,coalesce(r.enrollment,u.login) personId,u.name,u.role,u.mobile,
-                   u.start,u."end",u.groups,u.active,d.device IS NOT NULL bound,d.browser,u.password!='' ready,
-                   EXISTS(SELECT 1 FROM id_login WHERE student=u.id) idLogin
+    return rows("""SELECT u.id,u.login,coalesce(r.enrollment,u.login) AS "personId",u.name,u.role,u.mobile,
+                   u.start,u."end",u.groups,u.active,d.device IS NOT NULL AS bound,d.browser,u.password!='' AS ready,
+                   EXISTS(SELECT 1 FROM id_login WHERE student=u.id) AS "idLogin"
                    FROM users u LEFT JOIN roster_ids r ON r.student=u.id
                    JOIN users d ON d.id=coalesce(r.primary_student,u.id)
                    WHERE u.role!='admin' ORDER BY u.id""")
@@ -348,7 +348,7 @@ def account():
                 field('mobile',30,True),choice('role',('student','leader')),json.dumps(changes),uid)
         elif action=='remove':
             if not enrolled(u,d):
-                abort(400)
+                abort(400,'Student is already removed for this date.')
             run('UPDATE users SET "end"=? WHERE id=?',d,uid)
         elif action=='reset':
             run('UPDATE users SET device=NULL,browser=NULL WHERE id=?',device_owner(uid))
