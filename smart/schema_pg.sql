@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS tasks(
  id SERIAL PRIMARY KEY,
  title TEXT,
  description TEXT,
- team TEXT CHECK(team IN ('art','fashion')),
+ team TEXT CHECK(team IN ('art','fashion','all')),
  priority TEXT,
  start TEXT,
  deadline TEXT,
@@ -86,7 +86,8 @@ CREATE TABLE IF NOT EXISTS tasks(
  status TEXT,
  reference INTEGER,
  deleted INTEGER DEFAULT 0,
- version INTEGER DEFAULT 1
+ version INTEGER DEFAULT 1,
+ fashion_team_id INTEGER
 );
 
 CREATE TABLE IF NOT EXISTS work(
@@ -149,4 +150,16 @@ CREATE TABLE IF NOT EXISTS session_marks(
  student INTEGER REFERENCES users(id),
  present INTEGER NOT NULL,
  PRIMARY KEY(session_id,student)
+);
+
+CREATE TABLE IF NOT EXISTS fashion_teams(
+ id INTEGER PRIMARY KEY,
+ name TEXT NOT NULL,
+ leader_id INTEGER REFERENCES users(id)
+);
+
+CREATE TABLE IF NOT EXISTS fashion_team_members(
+ team_id INTEGER REFERENCES fashion_teams(id),
+ student_id INTEGER REFERENCES users(id),
+ PRIMARY KEY(team_id,student_id)
 );

@@ -13,8 +13,8 @@ CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY,ts INTEGER,session_id IN
  os TEXT,browser TEXT,latitude REAL,longitude REAL,result TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS unique_scan ON scans(session_id,user_id) WHERE result='Present';
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY,ts INTEGER,actor INTEGER,session_id INTEGER,student INTEGER,kind TEXT,detail TEXT,ip TEXT);
-CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,title TEXT,description TEXT,team TEXT CHECK(team IN ('art','fashion')),
- priority TEXT,start TEXT,deadline TEXT,assigned TEXT,status TEXT,reference INTEGER,deleted INTEGER DEFAULT 0,version INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS tasks(id INTEGER PRIMARY KEY,title TEXT,description TEXT,team TEXT CHECK(team IN ('art','fashion','all')),
+ priority TEXT,start TEXT,deadline TEXT,assigned TEXT,status TEXT,reference INTEGER,deleted INTEGER DEFAULT 0,version INTEGER DEFAULT 1,fashion_team_id INTEGER);
 CREATE TABLE IF NOT EXISTS work(id INTEGER PRIMARY KEY,task INTEGER REFERENCES tasks,student INTEGER REFERENCES users,
  actor INTEGER REFERENCES users,status TEXT,notes TEXT,attachment INTEGER,ts INTEGER,version INTEGER);
 CREATE INDEX IF NOT EXISTS work_task ON work(task,version,student);
@@ -31,3 +31,5 @@ CREATE TABLE IF NOT EXISTS device_requests(student INTEGER PRIMARY KEY REFERENCE
 CREATE TABLE IF NOT EXISTS updates(id INTEGER PRIMARY KEY,team TEXT CHECK(team IN ('art','fashion')),author INTEGER REFERENCES users,notes TEXT,ts INTEGER);
 CREATE TABLE IF NOT EXISTS tickets(id TEXT PRIMARY KEY,session_id INTEGER REFERENCES sessions,device TEXT NOT NULL,deadline INTEGER NOT NULL,used INTEGER DEFAULT 0);
 CREATE TABLE IF NOT EXISTS session_marks(session_id INTEGER REFERENCES sessions,student INTEGER REFERENCES users,present INTEGER NOT NULL,PRIMARY KEY(session_id,student));
+CREATE TABLE IF NOT EXISTS fashion_teams(id INTEGER PRIMARY KEY,name TEXT NOT NULL,leader_id INTEGER REFERENCES users);
+CREATE TABLE IF NOT EXISTS fashion_team_members(team_id INTEGER REFERENCES fashion_teams,student_id INTEGER REFERENCES users,PRIMARY KEY(team_id,student_id));

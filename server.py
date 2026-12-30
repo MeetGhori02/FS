@@ -50,12 +50,19 @@ if USE_PG:
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         conn.execute((ROOT/'smart'/'schema_pg.sql').read_text(encoding='utf-8-sig'))
         conn.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS name TEXT DEFAULT ''")
+        conn.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS fashion_team_id INTEGER")
+        conn.execute("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS scope TEXT DEFAULT ''")
 else:
     with sqlite3.connect(DB) as conn:
         conn.execute('PRAGMA journal_mode=WAL')
         conn.executescript((ROOT/'smart'/'schema.sql').read_text(encoding='utf-8-sig'))
         if 'name' not in {r[1] for r in conn.execute('PRAGMA table_info(sessions)').fetchall()}:
             conn.execute("ALTER TABLE sessions ADD COLUMN name TEXT DEFAULT ''")
+        tcols = {r[1] for r in conn.execute('PRAGMA table_info(tasks)').fetchall()}
+        if 'fashion_team_id' not in tcols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN fashion_team_id INTEGER")
+        if 'scope' not in tcols:
+            conn.execute("ALTER TABLE tasks ADD COLUMN scope TEXT DEFAULT ''")
     conn.close()
 dummy=generate_password_hash(secrets.token_urlsafe(24))
 instance=secrets.token_hex(16)
@@ -478,6 +485,72 @@ def upsert_session_mark(sid,uid,val):
     else:
         run('INSERT OR REPLACE INTO session_marks(session_id,student,present) VALUES(?,?,?)',sid,uid,val)
 
+def ensure_fashion_teams():
+    existing={r['id'] for r in rows('SELECT id FROM fashion_teams')}
+    if not existing:
+        fs_members=[u['id'] for u in students() if u['active'] and team_on(u,today())=='fashion']
+        for i in range(1,11):
+            lead=fs_members[i-1] if i-1<len(fs_members) else None
+            insert_ignore('INSERT INTO fashion_teams(id,name,leader_id) VALUES(?,?,?)',i,f'Team {i}',lead)
+
+def fashion_teams_list():
+    ensure_fashion_teams()
+    teams=rows('SELECT id,name,leader_id FROM fashion_teams ORDER BY id')
+    members_rows=rows('SELECT team_id,student_id FROM fashion_team_members ORDER BY team_id,student_id')
+    by_team={}
+    for m in members_rows:
+        by_team.setdefault(m['team_id'],[]).append(m['student_id'])
+    for t in teams:
+        t['members']=by_team.get(t['id'],[])
+    return teams
+
+@app.post('/api/fashion-team')
+def manage_fashion_team():
+    require('admin')
+    ensure_fashion_teams()
+    action=choice('action',('create','rename','delete','add_member','remove_member'))
+    if action=='create':
+        name=field('name',80)
+        raw_lead=g.body.get('leader_id')
+        lead=None
+        if raw_lead not in (None,''):
+            lead=number('leader_id')
+            if not one("SELECT id FROM users WHERE id=? AND role!='admin'",lead):
+                abort(400,'Select a valid student as team lead.')
+        next_id=(one('SELECT coalesce(MAX(id),0) n FROM fashion_teams')['n'] or 0)+1
+        run('INSERT INTO fashion_teams(id,name,leader_id) VALUES(?,?,?)',next_id,name,lead)
+        audit_change('Fashion team created',{'team_id':next_id,'name':name,'leader_id':lead},lead)
+        return jsonify(ok=True,id=next_id,fashionTeams=fashion_teams_list())
+    tid=number('team_id',1,999999)
+    if not one('SELECT id FROM fashion_teams WHERE id=?',tid):
+        abort(404,'Team not found.')
+    if action=='delete':
+        run('DELETE FROM fashion_team_members WHERE team_id=?',tid)
+        run('UPDATE tasks SET fashion_team_id=NULL WHERE fashion_team_id=?',tid)
+        run('DELETE FROM fashion_teams WHERE id=?',tid)
+        audit_change('Fashion team deleted',{'team_id':tid})
+    elif action=='rename':
+        name=field('name',80)
+        raw_lead=g.body.get('leader_id')
+        lead=None
+        if raw_lead not in (None,''):
+            lead=number('leader_id')
+            if not one("SELECT id FROM users WHERE id=? AND role!='admin'",lead):
+                abort(400,'Select a valid student as team lead.')
+        run('UPDATE fashion_teams SET name=?,leader_id=? WHERE id=?',name,lead,tid)
+        audit_change('Fashion team updated',{'team_id':tid,'name':name,'leader_id':lead},lead)
+    elif action=='add_member':
+        uid=number('student_id')
+        if not one("SELECT id FROM users WHERE id=? AND role!='admin'",uid):
+            abort(400,'Student not found.')
+        insert_ignore('INSERT INTO fashion_team_members(team_id,student_id) VALUES(?,?)',tid,uid)
+        audit_change('Fashion team member added',{'team_id':tid,'student_id':uid},uid)
+    elif action=='remove_member':
+        uid=number('student_id')
+        run('DELETE FROM fashion_team_members WHERE team_id=? AND student_id=?',tid,uid)
+        audit_change('Fashion team member removed',{'team_id':tid,'student_id':uid},uid)
+    return jsonify(ok=True,fashionTeams=fashion_teams_list())
+
 @app.post('/api/session-mark')
 def session_mark():
     require('admin')
@@ -715,6 +788,15 @@ def task_by_id(tid):
 
 def eligible(t,people):
     selected=json.loads(t['assigned'])
+    ftid=t.get('fashion_team_id')
+    scope=t.get('scope') or t['team']
+    if ftid:
+        mem={r['student_id'] for r in rows('SELECT student_id FROM fashion_team_members WHERE team_id=?',ftid)}
+        return [u for u in people if u['active'] and enrolled(u,today()) and u['id'] in mem
+                and (not selected or u['id'] in selected)]
+    if scope=='all':
+        return [u for u in people if u['active'] and enrolled(u,today())
+                and (not selected or u['id'] in selected)]
     return [u for u in people if u['active'] and enrolled(u,today()) and team_on(u,today())==t['team']
             and (not selected or u['id'] in selected)]
 
@@ -730,7 +812,16 @@ def change_task():
         run('UPDATE tasks SET deleted=1 WHERE id=?',t['id'])
         event('Task deleted',str(t['id'])+' '+t['title'])
         return jsonify(ok=True)
-    team=choice('team',TEAMS)
+    raw_team=choice('team',('art','fashion','all'))
+    raw_ft=g.body.get('fashion_team_id')
+    ftid=None
+    if raw_ft not in (None,''):
+        ftid=number('fashion_team_id',1,999999)
+        scope='fashion'
+        team='fashion'
+    else:
+        scope=raw_team
+        team='fashion' if raw_team=='all' else raw_team
     start=valid_day(field('start'))
     deadline=valid_day(field('deadline'))
     if deadline<start: abort(400,'Deadline must be on or after the start date.')
@@ -738,20 +829,25 @@ def change_task():
         assigned=sorted(set(int(v) for v in field('assigned',20000,True).split(',') if v))
     except ValueError:
         abort(400,'Invalid student selection.')
-    ids={u['id'] for u in roster_for(today(),team) if u['active']}
+    if ftid:
+        ids={r['student_id'] for r in rows('SELECT student_id FROM fashion_team_members WHERE team_id=?',ftid)}
+    elif scope=='all':
+        ids={u['id'] for u in students() if enrolled(u,today()) and u['active']}
+    else:
+        ids={u['id'] for u in roster_for(today(),team) if u['active']}
     if not set(assigned)<=ids: abort(400,'Select active members of this team.')
     reference=file_in() or (t and t['reference'])
     selected=json.dumps(assigned)
     vals=(field('title',120),field('description',3000),team,choice('priority',('Low','Normal','High','Urgent')),
-          start,deadline,selected,choice('status',('Not Started','In Progress','On Hold')),reference)
+          start,deadline,selected,choice('status',('Not Started','In Progress','On Hold')),reference,ftid,scope)
     if t:
-        changed=t['team']!=team or t['assigned']!=selected
+        changed=t['team']!=team or t['assigned']!=selected or t.get('fashion_team_id')!=ftid or (t.get('scope') or t['team'])!=scope
         tid=t['id']
         run('''UPDATE tasks SET title=?,description=?,team=?,priority=?,start=?,deadline=?,assigned=?,status=?,
-               reference=?,version=version+? WHERE id=?''',*vals,int(changed),tid)
+               reference=?,fashion_team_id=?,scope=?,version=version+? WHERE id=?''',*vals,int(changed),tid)
     else:
-        tid=insert_id('''INSERT INTO tasks(title,description,team,priority,start,deadline,assigned,status,reference)
-                   VALUES(?,?,?,?,?,?,?,?,?)''',*vals)
+        tid=insert_id('''INSERT INTO tasks(title,description,team,priority,start,deadline,assigned,status,reference,fashion_team_id,scope)
+                   VALUES(?,?,?,?,?,?,?,?,?,?,?)''',*vals)
     audit_change('Task '+action,[tid,vals])
     return jsonify(id=tid)
 
@@ -799,8 +895,8 @@ def tasks_for(people):
     result=[]
     stats={t:[0,0] for t in TEAMS}
     for t in rows('SELECT * FROM tasks WHERE deleted=0 ORDER BY deadline,id'):
-        if not admin and t['team']!=g.user['team']: continue
         members=eligible(t,people)
+        if not admin and not any(u['id']==g.user['id'] for u in members) and t['team']!=g.user['team']: continue
         history=rows('''SELECT w.*,u.name author,s.name participant FROM work w
             JOIN users u ON u.id=w.actor JOIN users s ON s.id=w.student WHERE task=? ORDER BY w.id DESC''',t['id'])
         current={}
@@ -840,7 +936,8 @@ def state():
     people=all_people if admin else [u for u in all_people if u['id']==g.user['id']]
     for p in people:
         p['groups']=json.loads(p['groups'])
-    out=dict(user=g.user,people=people,tasks=tasks,stats=stats,now=now(),today=today(),local=PUBLIC==LOCAL)
+    out=dict(user=g.user,people=people,tasks=tasks,stats=stats,now=now(),today=today(),local=PUBLIC==LOCAL,
+             fashionTeams=fashion_teams_list())
     out['updates']=rows('''SELECT a.team,u.name,a.notes,a.ts FROM updates a JOIN users u ON u.id=a.author
         WHERE ? OR a.team=? ORDER BY a.id DESC LIMIT 40''',admin,g.user['team'])
     if admin:

@@ -51,7 +51,7 @@ const progressBar=(title,n,count,tone='')=>{
   return `<div class="bar"><div class="flex"><b>${esc(title)}</b><span>${n} / ${count} · ${pct(n,count)}</span></div><div class="progress-track"><div class="progress-fill ${tone}" style="width:${p}%"></div></div></div>`;
 };
 
-let data, view='', sid=0, period='day', day=localDay(), pending=null, stream, timer, serial=0, qrKey='', offset=0, dailySession='';
+let data, view='', sid=0, period='day', day=localDay(), pending=null, stream, timer, serial=0, qrKey='', offset=0, dailySession='', activeFashionTeam=1;
 let token=location.hash.startsWith('#check=')?location.hash.slice(7):'';
 let scanIntent=null,justSignedIn=false;
 let filterTeam='',filterPerson='',filterMonth='',taskMode='',search='',taskTeam='',taskPerson='',busy=false;
@@ -211,7 +211,7 @@ function layout(){
   document.body.className='online'+(localStorage.getItem('rollcall_sidebar_collapsed')==='1'?' sidebar-collapsed':'');
   $('shell').replaceChildren();
   const u=data.user;
-  const links=admin()?['home','people','attendance','qr','sheet','art','fashion','tasks','progress','reports','settings']:['profile','scan','tasks','progress','settings'];
+  const links=admin()?['home','people','attendance','qr','sheet','fashion','tasks','progress','reports','settings']:['profile','scan','tasks','progress','settings'];
   $('side').innerHTML=`<div class="side-top">${brand}<button type="button" class="collapse-btn" data-action="toggleSidebar" title="Collapse sidebar">${ico('collapse',16)}</button></div>
     <div class="links">${links.map(k=>`<button type="button" class="${k===view?'selected':''}" data-action="nav" data-value="${k}" data-tip="${esc(titles[k])}">${ico(k,18)}<span class="nav-label">${esc(titles[k])}</span></button>`).join('')}</div>
     <div class="me"><div class="me-card"><div class="avatar">${initials(u.name)}</div><div class="me-meta"><b>${esc(u.name)}</b><small>${esc(u.role)} · ${esc(u.login)}</small></div></div>
@@ -241,6 +241,7 @@ async function refresh(poll=false){
     if(first){
       view=admin()?'home':token?'scan':'profile';
       activeDate=dateInput.value=d.today;
+      if(!filterMonth)filterMonth=d.today.slice(0,7);
       layout();loadDayLabel();
     }
     installState(d);
@@ -278,10 +279,11 @@ function drawView(poll=false){
       if(custom.length){$('dailyPage').hidden=true;root.innerHTML=dailyCustomPage(custom);return;}
       $('dailyPage').hidden=false;return render();
     }
-    if(view==='sheet'){showHistory();root.innerHTML=attendanceReport();return}
+    if(view==='sheet'){root.innerHTML=attendanceReport(true);return}
     if(view==='scan')return scanPage();
     if(view==='people')root.innerHTML='<div id="pendingDevices">'+deviceRequests()+'</div>'+peoplePage();
-    if(view==='home'||view in groups)root.innerHTML=dashboard(groups[view]?view:'');
+    if(view==='fashion')root.innerHTML=fashionTeamsPage();
+    if(view==='home'||view==='art')root.innerHTML=dashboard('');
     if(view==='tasks')root.innerHTML=tasksPage();
     if(view==='progress')root.innerHTML=progressPage()+updatesPage();
     if(view==='profile')root.innerHTML=profile();
@@ -592,8 +594,9 @@ function qrPage(poll){
   sid=s.id;
   const listP=members(s.day,s.team).sort(byNameId),m=recordOn(s.day);
   const scannedIds=s.name?new Set((data.scans||[]).filter(x=>x.session_id===s.id&&x.result==='Present').map(x=>x.user_id)):null;
+  const hasAnyPresent=scannedIds?scannedIds.size>0:false;
   const isIn=p=>scannedIds?scannedIds.has(p.id):m[s.period].includes(p.id);
-  const statusOf=p=>scannedIds?(scannedIds.has(p.id)?'Present':'Unrecorded'):markOf(m,s.period,p.id);
+  const statusOf=p=>scannedIds?(scannedIds.has(p.id)?'Present':hasAnyPresent?'Absent':'Unrecorded'):markOf(m,s.period,p.id);
   const count=listP.filter(isIn).length;
   const filtered=listP.filter(p=>(p.name+' '+p.personId).toLowerCase().includes(qrSearch.toLowerCase()));
   const liveHtml=progressBar('Live attendance ('+count+' scanned)',count,listP.length,s.team==='fashion'?'blue':'green')+
@@ -685,6 +688,7 @@ function customExportData(){
   const allCustom=(data?.daySessions||[]).filter(s=>s.name&&(!filterMonth||s.day.startsWith(filterMonth))&&(!filterTeam||s.team===filterTeam));
   if(!allCustom.length)return null;
   const sm=sessionMarkMap();
+  const activeWithPresent=new Set((data?.sessionMarks||[]).filter(m=>m.present===1).map(m=>m.session_id));
   const names=[...new Set(allCustom.map(s=>s.name))];
   const headers=['Date','No.','Name','ID','Mobile number','Group',...names];
   const rows=[];
@@ -703,7 +707,7 @@ function customExportData(){
           if(!matching.length)return '—';
           const marks=matching.map(s=>sm.get(s.id+':'+p.id));
           if(marks.some(v=>v===1)){tot[j]++;taken[j]++;return 'Present';}
-          if(marks.some(v=>v===0)){taken[j]++;return 'Absent';}
+          if(marks.some(v=>v===0)||matching.some(s=>activeWithPresent.has(s.id))){taken[j]++;return 'Absent';}
           return 'Unrecorded';
         });
         rows.push([d,i+1,p.name,p.personId,p.mobile||'',groups[k],...vals]);
@@ -774,16 +778,40 @@ function trendSvg(days){
   return `<svg viewBox="0 0 ${w} ${h}" class="svg-chart"><line x1="${pad}" y1="${h-28}" x2="${w-pad}" y2="${h-28}" stroke="#E7E6F2"/>${bars}</svg>`;
 }
 
-function attendanceReport(){
+function attendanceReport(historyMode=false){
   const exp=customExportData();
+  const cellBg=v=>v==='Present'?'background:#DCFCE7;color:#166534;font-weight:700':v==='Absent'?'background:#FEE2E2;color:#991B1B;font-weight:700':v==='Unrecorded'?'background:#FEF9C3;color:#854D0E;font-weight:600':'color:var(--muted)';
+  const fmtDate=d=>{const [y,m,day]=d.split('-');return day+'-'+m+'-'+y;};
   if(exp){
     const dataRows=exp.rows.filter(r=>r[1]);
     const vals=dataRows.flatMap(r=>r.slice(6)).filter(s=>s==='Present'||s==='Absent');
     const rate=pct(vals.filter(x=>x==='Present').length,vals.length);
-    return `<section class="panel"><div class="section-head"><h2>Attendance report (session-wise)</h2><div class="buttons">${btn('Excel','attExcel','','excel','download')}${btn('CSV','attCsv','','soft','download')}</div></div>
-      <div class="filter-bar">${textField('month','Month',filterMonth,'','month')}${groupSelect(filterTeam,true,'filterTeam')}${personSelect(filterPerson,'filterPerson')}${btn('Clear','clear','','ghost')}</div>
-      <p class="muted" style="margin-bottom:8px"><b>${rate}</b> present across ${vals.length} recorded marks · ${exp.names.length} session column(s)</p>
-      ${table(['Date','Student','Team',...exp.names],dataRows.map(r=>[r[0],esc(r[2]),`<span class="tag ${r[5]==='Art & Craft'?'art':'fashion'}">${r[5]}</span>`,...r.slice(6).map(v=>v==='—'?'<span class="muted">—</span>':badge(v))]))}</section>`;
+    const byDate=new Map();
+    for(const r of exp.rows){
+      if(!byDate.has(r[0]))byDate.set(r[0],[]);
+      byDate.get(r[0]).push(r);
+    }
+    // Organize Date -> Month -> Year clearly
+    const sortedDates=[...byDate.keys()].sort().reverse();
+    const cards=sortedDates.map(d=>{
+      const dRows=byDate.get(d);
+      const presentCols=exp.names.filter((_,j)=>dRows.some(r=>r[1]&&r[6+j]!=='—'));
+      const headers=['DATE','NO.','NAME','ID','MOBILE NUMBER','GROUP',...presentCols];
+      const idxList=presentCols.map(nm=>exp.names.indexOf(nm));
+      const trs=dRows.filter(r=>r[1]).map(r=>`<tr><td style="white-space:nowrap">${fmtDate(r[0])}</td><td>${r[1]}</td><td><b>${esc(r[2])}</b></td><td>${esc(r[3])}</td><td>${esc(r[4]||'')}</td><td>${esc(r[5])}</td>${idxList.map(idx=>`<td style="text-align:center;${cellBg(r[6+idx])}">${esc(r[6+idx])}</td>`).join('')}</tr>`).join('');
+      const totRows=dRows.filter(r=>!r[1]).map(r=>`<tr style="background:#F4F2FF;font-weight:700"><td colspan="5">${esc(r[2])} (${esc(r[5])})</td><td>${fmtDate(r[0])}</td>${idxList.map(idx=>`<td style="text-align:center">${esc(r[6+idx])}</td>`).join('')}</tr>`).join('');
+      return `<details open style="border:1px solid var(--line);border-radius:12px;margin-top:14px;overflow:hidden">
+        <summary style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--bg);cursor:pointer;list-style:none">
+          <span style="font-weight:700;color:var(--brand)">▾ ${fmtDate(d)}</span>
+          <span class="buttons">${btn('Excel','attExcelDate',d,'excel','download')}${btn('CSV','attCsvDate',d,'soft','download')}</span>
+        </summary>
+        <div class="scroll"><table class="data" style="margin:0;border-collapse:collapse"><thead><tr>${headers.map(h=>`<th style="text-align:${h==='NAME'?'left':'center'};white-space:nowrap">${esc(h)}</th>`).join('')}</tr></thead><tbody>${trs}${totRows}</tbody></table></div>
+      </details>`;
+    }).join('');
+    return `<section class="panel"><div class="section-head"><div><h2>${historyMode?'All records':'Attendance report (session-wise)'}</h2><p class="muted" style="margin-top:2px">Organized by Date → Month → Year · <b>${rate}</b> present across ${vals.length} recorded marks · ${exp.names.length} session(s)</p></div>
+      <div class="buttons">${btn('Excel - All dates','attExcel','','excel','download')}${btn('CSV - All dates','attCsv','','soft','download')}</div></div>
+      <div class="filter-bar">${textField('month','Month (YYYY-MM)',filterMonth,'','month')}${groupSelect(filterTeam,true,'filterTeam')}${personSelect(filterPerson,'filterPerson')}${btn('Clear','clear','','ghost')}</div>
+      ${cards||'<p class="empty">No attendance sessions found for this month.</p>'}</section>`;
   }
   const rows=attRows().filter(r=>r[1]);
   const vals=rows.flatMap(r=>r.slice(6)).filter(s=>s!=='Unrecorded');
@@ -797,11 +825,21 @@ function attendanceReport(){
       ${progressBar('Before break (all)',rows.filter(r=>r[6]==='Present').length,rows.filter(r=>r[6]!=='Unrecorded').length)}
       ${progressBar('After break (all)',rows.filter(r=>r[7]==='Present').length,rows.filter(r=>r[7]!=='Unrecorded').length,'green')}
     </section></div>`:'';
-
-  return charts+`<section class="panel"><div class="section-head"><h2>Attendance report</h2><div class="buttons">${btn('Excel','attExcel','','excel','download')}${btn('CSV','attCsv','','soft','download')}</div></div>
-    <div class="filter-bar">${textField('month','Month',filterMonth,'','month')}${groupSelect(filterTeam,true,'filterTeam')}${personSelect(filterPerson,'filterPerson')}${btn('Clear','clear','','ghost')}</div>
-    <p class="muted" style="margin-bottom:8px"><b>${rate}</b> present across ${vals.length} recorded periods</p>
-    ${(filterPerson||filterMonth||filterTeam||view==='reports')?table(['Date','Student','Team','Before','After'],rows.map(r=>[r[0],esc(r[2]),`<span class="tag ${r[5]==='Art & Craft'?'art':'fashion'}">${r[5]}</span>`,badge(r[6]),badge(r[7])])):''}</section>`;
+  const fallbackCards=historyMode?[...new Set(rows.map(r=>r[0]))].sort().reverse().map(d=>{
+    const dRows=rows.filter(r=>r[0]===d);
+    const trs=dRows.map(r=>`<tr><td style="white-space:nowrap">${fmtDate(r[0])}</td><td>${r[1]}</td><td><b>${esc(r[2])}</b></td><td>${esc(r[3])}</td><td>${esc(r[4]||'')}</td><td>${esc(r[5])}</td><td style="text-align:center;${cellBg(r[6])}">${esc(r[6])}</td><td style="text-align:center;${cellBg(r[7])}">${esc(r[7])}</td></tr>`).join('');
+    return `<details open style="border:1px solid var(--line);border-radius:12px;margin-top:14px;overflow:hidden">
+      <summary style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--bg);cursor:pointer;list-style:none">
+        <span style="font-weight:700;color:var(--brand)">▾ ${fmtDate(d)}</span>
+        <span class="buttons">${btn('Excel','attExcelDate',d,'excel','download')}${btn('CSV','attCsvDate',d,'soft','download')}</span>
+      </summary>
+      <div class="scroll"><table class="data" style="margin:0"><thead><tr><th>DATE</th><th>NO.</th><th>NAME</th><th>ID</th><th>MOBILE NUMBER</th><th>GROUP</th><th>BEFORE BREAK</th><th>AFTER BREAK</th></tr></thead><tbody>${trs}</tbody></table></div>
+    </details>`;
+  }).join(''):'';
+  return charts+`<section class="panel"><div class="section-head"><div><h2>${historyMode?'All records':'Attendance report'}</h2><p class="muted" style="margin-top:2px"><b>${rate}</b> present across ${vals.length} recorded periods</p></div>
+    <div class="buttons">${btn('Excel - All dates','attExcel','','excel','download')}${btn('CSV - All dates','attCsv','','soft','download')}</div></div>
+    <div class="filter-bar">${textField('month','Month (YYYY-MM)',filterMonth,'','month')}${groupSelect(filterTeam,true,'filterTeam')}${personSelect(filterPerson,'filterPerson')}${btn('Clear','clear','','ghost')}</div>
+    ${historyMode?(fallbackCards||'<p class="empty">No attendance records for this month.</p>'):(filterPerson||filterMonth||filterTeam||view==='reports')?table(['Date','Student','Team','Before','After'],rows.map(r=>[fmtDate(r[0]),esc(r[2]),`<span class="tag ${r[5]==='Art & Craft'?'art':'fashion'}">${r[5]}</span>`,badge(r[6]),badge(r[7])])):''}</section>`;
 }
 
 function profile(){
@@ -817,31 +855,123 @@ const attachment=id=>id?'<a class="download" href="/api/file/'+id+'" download>Do
 const upload=input('file','Attachment · PDF or image, up to 5 MB','file','accept=".pdf,.jpg,.jpeg,.png,.webp"');
 const noteBox=(name,label,value='')=>'<label>'+label+'<textarea name="'+name+'" rows="4" maxlength="3000" required>'+esc(value)+'</textarea></label>';
 
-function editTask(t,team){
+function fTeams(){return data?.fashionTeams||[];}
+function fTeamLabel(id){
+  const t=fTeams().find(x=>x.id===+id);
+  if(!t)return 'Team '+id;
+  const lead=roster.find(p=>p.id===t.leader_id);
+  return t.name+(lead?' · '+lead.name:'');
+}
+function scopeOptions(val,includeAll=true){
+  const items=[];
+  if(includeAll)items.push(['','All teams / scopes']);
+  items.push(['all','All students (Art & Craft + Fashion Show)']);
+  items.push(['art','Art & Craft']);
+  items.push(['fashion','Fashion Show (All)']);
+  for(const ft of fTeams())items.push(['ft:'+ft.id,'Fashion Show · '+fTeamLabel(ft.id)+' ('+ft.members.length+')']);
+  return items;
+}
+function taskScopeValue(t){
+  if(!t)return 'all';
+  if(t.fashion_team_id)return 'ft:'+t.fashion_team_id;
+  if(t.scope==='all')return 'all';
+  return t.team||'art';
+}
+function fashionTeamsPage(){
+  const teams=fTeams();
+  const cur=teams.find(t=>t.id===activeFashionTeam)||teams[0];
+  if(!cur)return '<section class="panel"><p class="empty">No Fashion Show teams found.</p></section>';
+  const lead=roster.find(p=>p.id===cur.leader_id);
+  const memList=cur.members.map(id=>roster.find(p=>p.id===id)).filter(Boolean).sort(byNameId);
+  const available=roster.filter(p=>p.active&&!cur.members.includes(p.id)).sort(byNameId);
+  const teamTasks=data.tasks.filter(t=>t.fashion_team_id===cur.id);
+  const cards=teams.map(t=>{
+    const l=roster.find(p=>p.id===t.leader_id);
+    const sel=t.id===cur.id;
+    return `<button type="button" class="fteam-card${sel?' active':''}" data-action="selectFTeam" data-value="${t.id}">
+      <div class="fteam-card-top"><span class="fteam-name">${esc(t.name)}</span><span class="tag ${sel?'art':'neutral'}">${t.members.length}</span></div>
+      <span class="fteam-lead">${l?esc(l.name):'No lead set'}</span>
+    </button>`;
+  }).join('');
+  return `<section class="panel">
+    <div class="section-head"><div><h2>Fashion Show Teams (${teams.length} Independent Teams)</h2><p class="muted" style="margin-top:2px">Each team manages its own students independently. Changes here automatically reflect in Task management.</p></div>
+      <div class="buttons">${btn('New team','createFTeam','','','plus')}${btn('Go to Task management','nav','tasks','soft','tasks')}</div></div>
+    <div class="fteam-grid">${cards}</div>
+    <section class="fteam-detail">
+      <div class="section-head">
+        <div><h3 style="margin:0">${esc(cur.name)}</h3><p class="muted" style="margin-top:2px">${lead?'Lead: <b>'+esc(lead.name)+'</b> ('+esc(lead.personId)+')':'No lead assigned yet'} · <b>${memList.length}</b> member(s) · <b>${teamTasks.length}</b> assigned task(s)</p></div>
+        <div class="buttons">
+          ${btn('Edit team / lead','editFTeam',cur.id,'ghost')}
+          ${btn('Delete team','deleteFTeam',cur.id,'danger')}
+          ${btn('Assign task to '+cur.name,'taskScope','ft:'+cur.id,'','plus')}
+        </div>
+      </div>
+      <div class="fteam-add-bar">
+        <label>Add student to ${esc(cur.name)}<select id="ftAddSelect">${available.length?available.map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.personId)} (${groups[groupOn(p,data.today)]})</option>`).join(''):'<option value="">All active students added</option>'}</select></label>
+        ${available.length?btn('Add student','ftAddMember',cur.id,'','plus'):''}
+      </div>
+      ${table(['#','Student','ID','Group',''],memList.map((p,i)=>[
+        i+1,
+        `<b>${esc(p.name)}</b>`,
+        esc(p.personId),
+        `<span class="tag ${groupOn(p,data.today)}">${groups[groupOn(p,data.today)]}</span>`,
+        btn('Remove','ftRemoveMember',cur.id+':'+p.id,'danger')
+      ]))}
+    </section>
+  </section>`;
+}
+
+function editTask(t,presetScope){
   const ids=t?JSON.parse(t.assigned):[];
+  const initScope=presetScope||taskScopeValue(t);
   form(t?'Edit task':'Create new task',textField('title','Task title',t?.title,'required maxlength="120"')+
-    noteBox('description','Description',t?.description)+groupSelect(t?.team||team||group)+
+    noteBox('description','Description',t?.description)+
+    options('scopePick','Assign to team / group',scopeOptions('',false),initScope)+
     '<fieldset id="assigned"></fieldset>'+options('priority','Priority',['Low','Normal','High','Urgent'],t?.priority||'Normal')+
     textField('start','Start date',t?.start||data.today,'required','date')+textField('deadline','Deadline',t?.deadline||data.today,'required','date')+
     options('status','Initial task status',['Not Started','In Progress','On Hold'],t?.status)+
-    '<p class="muted">Review and completion follow student submissions. Reassigning starts a fresh round and keeps earlier submissions in history.</p>'+upload+attachment(t?.reference),
+    '<p class="muted">Leave checkboxes unchecked to assign dynamically to all current members of the selected team.</p>'+upload+attachment(t?.reference),
     async(v,fd)=>{
       const list=fd.getAll('member');
+      const sc=fd.get('scopePick')||'all';
+      if(sc.startsWith('ft:')){
+        fd.set('team','fashion');
+        fd.set('fashion_team_id',sc.slice(3));
+      }else{
+        fd.set('team',sc);
+        fd.set('fashion_team_id','');
+      }
       fd.set('assigned',list.join(','));fd.set('action',t?'edit':'create');
       if(t)fd.set('id',t.id);
       await api('task',fd);
     });
-  const pick=$('smartForm').elements.team;
+  const pick=$('smartForm').elements.scopePick;
+  function poolFor(sc){
+    if(sc==='all')return roster.filter(p=>p.active).sort(byNameId);
+    if(sc.startsWith('ft:')){
+      const ft=fTeams().find(x=>x.id===+sc.slice(3));
+      const set=new Set(ft?.members||[]);
+      return roster.filter(p=>p.active&&set.has(p.id)).sort(byNameId);
+    }
+    return members(data.today,sc).filter(p=>p.active).sort(byNameId);
+  }
   function assign(){
-    $('assigned').innerHTML='<legend>Leave unchecked for the whole team</legend>'+members(data.today,pick.value).filter(p=>p.active).map(p=>
-      '<label class="check"><input type="checkbox" name="member" value="'+p.id+'" '+(ids.includes(p.id)?'checked':'')+'>'+esc(p.name)+' · '+esc(p.personId)+'</label>').join('');
+    const pool=poolFor(pick.value);
+    const label=pick.value.startsWith('ft:')?'current members of '+fTeamLabel(pick.value.slice(3)):pick.value==='all'?'all active students':'the whole '+groups[pick.value]+' team';
+    $('assigned').innerHTML='<legend>Leave unchecked for '+esc(label)+' ('+pool.length+')</legend>'+(pool.length?pool.map(p=>
+      '<label class="check"><input type="checkbox" name="member" value="'+p.id+'" '+(ids.includes(p.id)?'checked':'')+'>'+esc(p.name)+' · '+esc(p.personId)+' <small class="muted">('+groups[groupOn(p,data.today)]+')</small></label>').join(''):'<p class="muted">No students in this team yet. Add students in Fashion Show team first.</p>');
   }
   assign();pick.onchange=assign;
 }
 
 function tasksPage(){
   const list=data.tasks.filter(t=>{
-    if(taskTeam&&t.team!==taskTeam)return false;
+    if(taskTeam){
+      if(taskTeam.startsWith('ft:')) { if(String(t.fashion_team_id)!==taskTeam.slice(3))return false; }
+      else if(taskTeam==='all'){ if((t.scope||t.team)!=='all')return false; }
+      else if(taskTeam==='art'){ if(t.fashion_team_id||(t.scope||t.team)!=='art')return false; }
+      else if(taskTeam==='fashion'){ if((t.scope||t.team)!=='fashion'&&!t.fashion_team_id)return false; }
+    }
     if(taskPriority&&t.priority!==taskPriority)return false;
     if(taskDeadline==='overdue'&&!isLate(t))return false;
     if(taskDeadline==='today'&&t.deadline!==data.today)return false;
@@ -850,10 +980,15 @@ function tasksPage(){
     return true;
   });
   const cols=[['Not Started','To Do'],['In Progress','In Progress'],['Under Review','Under Review'],['Completed','Completed']];
-  return `<section class="panel"><div class="section-head"><h2>Task Kanban (${list.length})</h2>${admin()?btn('Create task','task','','','plus'):''}</div>
+  const fBar=admin()?`<div style="margin-bottom:14px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--bg)">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><b style="font-size:13px">Unified Task Distribution · All Students & 10 Fashion Show Teams</b>${btn('Manage 10 teams','nav','fashion','ghost')}</div>
+    <div class="buttons" style="flex-wrap:wrap">${btn('All students','taskScope','all','soft','plus')}${btn('Art & Craft','taskScope','art','soft','plus')}${fTeams().map(ft=>btn(ft.name+' ('+ft.members.length+')','taskScope','ft:'+ft.id,taskTeam==='ft:'+ft.id?'':'ghost')).join('')}</div>
+  </div>`:'';
+  return `<section class="panel"><div class="section-head"><h2>Task management (${list.length})</h2>${admin()?btn('Create task','task','','','plus'):''}</div>
+    ${fBar}
     <div class="filter-bar">
       ${textField('taskSearch','Search tasks',taskSearch,'placeholder="Title or description…" autocomplete="off"','search')}
-      ${groupSelect(taskTeam,true,'taskTeam')}
+      ${options('taskTeam','Team / Scope',scopeOptions('',true),taskTeam)}
       ${options('taskPriority','Priority',[['','All priorities'],'Urgent','High','Normal','Low'],taskPriority)}
       ${options('taskDeadline','Deadline',[['','All deadlines'],['overdue','Overdue'],['today','Due today'],['upcoming','Upcoming']],taskDeadline)}
     </div></section>
@@ -1083,6 +1218,50 @@ document.addEventListener('click',async e=>{
     }
     if(a==='project')return document.fullscreenElement?await document.exitFullscreen():await $('project').requestFullscreen();
     if(a==='camera')return await camera();
+    if(a==='selectFTeam'){activeFashionTeam=+v;return drawView()}
+    if(a==='createFTeam'){
+      return form('Create new team',textField('name','Team name','','placeholder="e.g. Team 11" required maxlength="80"')+
+        options('leader_id','Team lead (optional)',[['','No lead'],...roster.filter(p=>p.active).sort(byNameId).map(p=>[p.id,p.name+' · '+p.personId])],''),
+        async values=>{const res=await api('fashion-team',{action:'create',name:values.name,leader_id:values.leader_id});activeFashionTeam=res.id;},'Create team');
+    }
+    if(a==='deleteFTeam'){
+      const ft=fTeams().find(x=>x.id===+v);
+      if(ft&&confirm('Delete '+ft.name+'? Students will stay in the main roster.'))return act('fashion-team',{action:'delete',team_id:ft.id});
+      return;
+    }
+    if(a==='editFTeam'){
+      const ft=fTeams().find(x=>x.id===+v);
+      return form('Edit '+ft.name,textField('name','Team name',ft.name,'required maxlength="80"')+
+        options('leader_id','Team lead (Fashion Show member)',[['','No lead'],...roster.filter(p=>p.active).sort(byNameId).map(p=>[p.id,p.name+' · '+p.personId])],ft.leader_id||''),
+        values=>api('fashion-team',{action:'rename',team_id:ft.id,name:values.name,leader_id:values.leader_id}));
+    }
+    if(a==='ftAddMember'){
+      const sel=$('ftAddSelect');
+      if(!sel||!sel.value)return;
+      return act('fashion-team',{action:'add_member',team_id:+v,student_id:+sel.value});
+    }
+    if(a==='ftRemoveMember'){
+      const [tid,uid]=v.split(':').map(Number);
+      if(confirm('Remove this student from Team '+tid+'?'))return act('fashion-team',{action:'remove_member',team_id:tid,student_id:uid});
+      return;
+    }
+    if(a==='taskScope')return editTask(null,v);
+    if(a==='attExcelDate'){
+      const exp=customExportData();
+      if(exp){
+        const filtered={headers:exp.headers,names:exp.names,rows:exp.rows.filter(r=>r[0]===v)};
+        return fileDownload(await sessionExcelBuffer(v+' attendance',filtered),'attendance-'+v+'.xlsx');
+      }
+      return fileDownload(await attendanceWorkbook(v,attRows().filter(r=>r[0]===v)).xlsx.writeBuffer(),'attendance-'+v+'.xlsx');
+    }
+    if(a==='attCsvDate'){
+      const exp=customExportData();
+      if(exp){
+        const filtered={headers:exp.headers,names:exp.names,rows:exp.rows.filter(r=>r[0]===v)};
+        return fileDownload('\uFEFF'+sessionCsvText(filtered),'attendance-'+v+'.csv');
+      }
+      return fileDownload('\uFEFF'+csvText(v,attRows().filter(r=>r[0]===v)),'attendance-'+v+'.csv');
+    }
     if(a==='task')return editTask(null,v);
     if(a==='editTask')return editTask(t);
     if(a==='deleteTask'&&confirm('Remove this task and archive its submissions?'))return act('task',{action:'delete',id:t.id});
