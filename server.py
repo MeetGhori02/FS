@@ -49,10 +49,13 @@ app.config['MAX_CONTENT_LENGTH']=12 * 1024 * 1024
 if USE_PG:
     with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
         conn.execute((ROOT/'smart'/'schema_pg.sql').read_text(encoding='utf-8-sig'))
+        conn.execute("ALTER TABLE sessions ADD COLUMN IF NOT EXISTS name TEXT DEFAULT ''")
 else:
     with sqlite3.connect(DB) as conn:
         conn.execute('PRAGMA journal_mode=WAL')
         conn.executescript((ROOT/'smart'/'schema.sql').read_text(encoding='utf-8-sig'))
+        if 'name' not in {r[1] for r in conn.execute('PRAGMA table_info(sessions)').fetchall()}:
+            conn.execute("ALTER TABLE sessions ADD COLUMN name TEXT DEFAULT ''")
     conn.close()
 dummy=generate_password_hash(secrets.token_urlsafe(24))
 instance=secrets.token_hex(16)
@@ -475,11 +478,17 @@ def change_session():
     if action=='start':
         d=valid_day(field('day'))
         team=choice('team',TEAMS)
-        period=choice('period',PERIODS)
+        sname=field('name',80,True)
+        raw_period=g.body.get('period')
+        if sname:
+            period=raw_period if raw_period in PERIODS else 'before'
+            run("UPDATE sessions SET state='stopped' WHERE day=? AND team=? AND LOWER(coalesce(name,''))=LOWER(?)",d,team,sname)
+        else:
+            period=choice('period',PERIODS)
+            run("UPDATE sessions SET state='stopped' WHERE day=? AND team=? AND period=?",d,team,period)
         if not roster_for(d,team): abort(400,'Add participants to this team first.')
-        run("UPDATE sessions SET state='stopped' WHERE day=? AND team=? AND period=?",d,team,period)
-        sid=insert_id("""INSERT INTO sessions(team,day,period,deadline,ttl,state)
-                VALUES(?,?,?,?,?,'active')""",team,d,period,now()+60*number('minutes',1,480),number('ttl',15,180))
+        sid=insert_id("""INSERT INTO sessions(team,day,period,deadline,ttl,state,name)
+                VALUES(?,?,?,?,?,'active',?)""",team,d,period,now()+60*number('minutes',1,480),number('ttl',15,180),sname)
     else:
         sid=number('id')
         s=session_by_id(sid)
@@ -528,7 +537,7 @@ def scan_start():
     run('DELETE FROM tickets WHERE deadline<=?',now()-3600)
     run('INSERT INTO tickets(id,session_id,device,deadline,used) VALUES(?,?,?,?,0)',tid,sid,device,deadline)
     response=jsonify(ticket=continuations.dumps([tid,sid,generation,device,deadline]),
-                     day=s['day'],team=s['team'],period=s['period'])
+                     day=s['day'],team=s['team'],period=s['period'],name=s.get('name') or '')
     response.set_cookie('device',cookie,max_age=31536000,httponly=True,secure=not g.local,samesite='Lax')
     return response
 
@@ -605,11 +614,18 @@ def check():
     registered=one('SELECT device FROM users WHERE id=?',primary)['device']
     if not cookie or (registered and registered!=device) or (owner and owner['id']!=primary):
         reject('Device mismatch. Ask your administrator to review device registration.',403,True)
-    prior=one("""SELECT scans.id FROM scans JOIN sessions ON sessions.id=scans.session_id
-                 WHERE scans.user_id=? AND scans.result='Present'
-                 AND sessions.day=? AND sessions.period=? LIMIT 1""",uid,d,period)
-    if prior or (record and (record[period] or record['finished'])):
-        reject(f'Your attendance is already marked for {d} · {period} break.',409)
+    sname=s.get('name') or ''
+    label=sname or (period+' break')
+    if sname:
+        prior=one("SELECT id FROM scans WHERE session_id=? AND user_id=? AND result='Present' LIMIT 1",sid,uid)
+        if prior:
+            reject(f'Your attendance is already marked for {d} · {label}.',409)
+    else:
+        prior=one("""SELECT scans.id FROM scans JOIN sessions ON sessions.id=scans.session_id
+                     WHERE scans.user_id=? AND scans.result='Present'
+                     AND sessions.day=? AND sessions.period=? LIMIT 1""",uid,d,period)
+        if prior or (record and (record[period] or record['finished'])):
+            reject(f'Your attendance is already marked for {d} · {label}.',409)
     if tid:
         closed=run('UPDATE tickets SET used=1 WHERE id=? AND used=0',tid).rowcount
         if not closed:
@@ -622,10 +638,13 @@ def check():
     run('DELETE FROM device_requests WHERE student=?',uid)
     # Keep the other period and all existing manual marks intact.
     insert_ignore('INSERT INTO days(day,student) VALUES(?,?)',d,uid)
-    run(f'UPDATE days SET {period}=1 WHERE day=? AND student=?',d,uid)
+    target_col=period
+    if sname and record and record['before']==1 and not record['after']:
+        target_col='after'
+    run(f'UPDATE days SET {target_col}=1 WHERE day=? AND student=?',d,uid)
     log('Present')
-    event('Check-in',f'{d} {period} changed from {record[period] if record else None} to present',sid,uid)
-    return jsonify(day=d,period=period,team=s['team'],ts=now(),name=g.user['name'],login=g.user['login'])
+    event('Check-in',f'{d} {label} changed to present',sid,uid)
+    return jsonify(day=d,period=period,session=sname,team=s['team'],ts=now(),name=g.user['name'],login=g.user['login'])
 
 
 
@@ -793,7 +812,7 @@ def state():
         for r in out['requests']:
             r['pairing']=pairing_code(r.pop('device'))
         out.update(days=rows('SELECT * FROM days'),sessions=rows("SELECT * FROM sessions WHERE deadline>? AND state!='stopped' ORDER BY id DESC",now()),
-            sessionHistory=rows("""SELECT s.id,s.day,s.team,s.period,s.state,s.deadline,s.ttl,
+            sessionHistory=rows("""SELECT s.id,s.day,s.team,s.period,s.name,s.state,s.deadline,s.ttl,
                 (SELECT count(*) FROM scans WHERE session_id=s.id AND result='Present') scanned
                 FROM sessions s ORDER BY s.id DESC LIMIT 50"""),
             events=rows('SELECT * FROM events ORDER BY id DESC LIMIT 200'),

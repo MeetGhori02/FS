@@ -1,4 +1,4 @@
-﻿CREATE TABLE IF NOT EXISTS users(
+CREATE TABLE IF NOT EXISTS users(
  id INTEGER PRIMARY KEY, login TEXT NOT NULL UNIQUE COLLATE NOCASE, name TEXT NOT NULL,
  role TEXT CHECK(role IN ('admin','leader','student')), password TEXT NOT NULL,
  mobile TEXT DEFAULT '',active INTEGER DEFAULT 1,device TEXT UNIQUE,browser TEXT,
@@ -8,7 +8,7 @@ CREATE TABLE IF NOT EXISTS attempts(ip TEXT,login TEXT,ts INTEGER);
 CREATE TABLE IF NOT EXISTS days(day TEXT, student INTEGER REFERENCES users, before INTEGER, after INTEGER,
  finished INTEGER DEFAULT 0, PRIMARY KEY(day,student));
 CREATE TABLE IF NOT EXISTS sessions(id INTEGER PRIMARY KEY,team TEXT CHECK(team IN ('art','fashion')),
- day TEXT,period TEXT CHECK(period IN ('before','after')),deadline INTEGER,ttl INTEGER,state TEXT,generation INTEGER DEFAULT 1);
+ day TEXT,period TEXT CHECK(period IN ('before','after')),deadline INTEGER,ttl INTEGER,state TEXT,generation INTEGER DEFAULT 1,name TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS scans(id INTEGER PRIMARY KEY,ts INTEGER,session_id INTEGER,user_id INTEGER,device TEXT,ip TEXT,
  os TEXT,browser TEXT,latitude REAL,longitude REAL,result TEXT);
 CREATE UNIQUE INDEX IF NOT EXISTS unique_scan ON scans(session_id,user_id) WHERE result='Present';

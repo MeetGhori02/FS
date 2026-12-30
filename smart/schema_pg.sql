@@ -44,7 +44,8 @@ CREATE TABLE IF NOT EXISTS sessions(
  deadline BIGINT,
  ttl INTEGER,
  state TEXT,
- generation INTEGER DEFAULT 1
+ generation INTEGER DEFAULT 1,
+ name TEXT DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS scans(

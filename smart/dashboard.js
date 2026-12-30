@@ -72,13 +72,14 @@ async function api(path,body){
   }
   return result;
 }
+const sessionLabel=s=>s?.name||s?.session||(s?.period?s.period+' break':'Session');
 function login(setup){
   document.body.className='loggedOut';
   $('side').replaceChildren();$('content').replaceChildren();roster.length=0;records.clear();savedDates.clear();
   const mode=setup?'setup':'signin';
   $('shell').innerHTML=`<div class="auth"><section>${brand}
   <h1>${mode==='setup'?'Set up your school':token?'Student sign-in':'Welcome back'}</h1>
-  <p>${mode==='setup'?'Create the single administrator account.':scanIntent?groups[scanIntent.team]+' · '+scanIntent.day+' · '+scanIntent.period+' break. Sign in to mark yourself present.':'Sign in to your Rollcall workspace.'}</p>
+  <p>${mode==='setup'?'Create the single administrator account.':scanIntent?groups[scanIntent.team]+' · '+scanIntent.day+' · '+esc(sessionLabel(scanIntent))+'. Sign in to mark yourself present.':'Sign in to your Rollcall workspace.'}</p>
   <form id="login">${mode!=='signin'?input('name','Administrator name'):''}${input('login',token?'Student sign-in ID':'Account or student ID','text','required autocomplete="username"')}
   ${input('password',mode!=='signin'?'Password (12 or more characters)':'Password','password','required '+(mode!=='signin'?'minlength="12" maxlength="128" ':'')+'autocomplete="'+(mode!=='signin'?'new':'current')+'-password"')}
   <div id="pairing" role="status" hidden></div><button>${mode==='setup'?'Create administrator':token?'Sign in and mark present':'Sign in'}</button></form></section></div>`;
@@ -469,9 +470,9 @@ async function verify(code){
   }
   try{
     const r=await api('check',payload);
-    result.innerHTML=`<div class="success-banner" style="padding:18px;font-size:15px">✓ Your attendance is marked!<br><small>${groups[r.team]} · ${r.day} · ${r.period} break · ${when(r.ts)}</small></div>
+    result.innerHTML=`<div class="success-banner" style="padding:18px;font-size:15px">✓ Your attendance is marked!<br><small>${groups[r.team]} · ${r.day} · ${esc(sessionLabel(r))} · ${when(r.ts)}</small></div>
       <div class="buttons" style="margin-top:12px">${btn('My attendance','nav','profile','soft')}</div>`;
-    notify('Your attendance is marked! ('+groups[r.team]+' · '+r.period+' break)');
+    notify('Your attendance is marked! ('+groups[r.team]+' · '+sessionLabel(r)+')');
     await refresh(true);
   }catch(e){
     result.innerHTML=`<div class="warning" style="padding:18px;font-size:15px">${esc(e.message)}</div>
@@ -509,10 +510,10 @@ async function camera(){
 
 function startQR(){
   form('Start QR attendance',`<p class="muted">Date: <b>${data.today}</b> (Today)</p>`+groupSelect(group)+
-    options('period','Period',[['before','Before break'],['after','After break']])+
+    textField('name','Session name','','placeholder="Enter any session name" maxlength="80" required')+
     textField('minutes','Session duration in minutes',20,'min="1" max="480" required','number')+
     textField('ttl','Rotate QR every (seconds)',45,'min="15" max="180" required','number')+
-    '<p class="muted">Starting another session for today, team and period closes its old QR code.</p>',
+    '<p class="muted">Starting another session with the same name for today and team closes its old QR code.</p>',
     async v=>{sid=(await api('session',{...v,day:data.today,action:'start'})).id;group=v.team;activeDate=dateInput.value=data.today;loadDayLabel()},'Start session');
 }
 
@@ -546,10 +547,10 @@ function qrPage(poll){
     qrKey='';
     $('content').innerHTML=`<section id="board" class="panel">
       <div class="section-head"><h2>QR Attendance Control Center · ${data.today}</h2>${btn('Start session','start','','','plus')}</div>
-      <div class="buttons" style="margin-bottom:14px">${list.map(x=>btn(groups[x.team]+' · '+x.period+' break','showSession',x.id,s.id===x.id?'':'soft')).join('')}</div>
+      <div class="buttons" style="margin-bottom:14px">${list.map(x=>btn(groups[x.team]+' · '+sessionLabel(x),'showSession',x.id,s.id===x.id?'':'soft')).join('')}</div>
       ${s?`<div class="qr-grid">
         <div id="project">
-          <div class="flex" style="margin-bottom:10px"><span class="tag ${s.team}">${groups[s.team]} · ${s.period} break</span><span class="tag ${s.state==='active'?'green':'amber'}">${esc(s.state)}</span></div>
+          <div class="flex" style="margin-bottom:10px"><span class="tag ${s.team}">${groups[s.team]} · ${esc(sessionLabel(s))}</span><span class="tag ${s.state==='active'?'green':'amber'}">${esc(s.state)}</span></div>
           <div id="phoneStatusWrap"></div>
           <img id="qrImage" alt="Attendance QR code">
           <p id="clock" class="num" style="font-weight:600;margin:8px 0 14px"></p>
@@ -569,10 +570,10 @@ function qrPage(poll){
       ${data.local?'<p class="warning" style="margin-top:14px">Local testing only. Connect a reachable HTTPS address before using phones.</p>':''}
     </section>
     <section class="panel"><div class="section-head"><h2>Saved QR session history</h2><span class="muted">${hist.length} sessions</span></div>
-      ${table(['Date','Team','Period','Scanned','Status','Ends / Ended'],hist.map(h=>{
+      ${table(['Date','Team','Session','Scanned','Status','Ends / Ended'],hist.map(h=>{
         const st=h.state==='stopped'?'Stopped':h.deadline<=Math.floor(Date.now()/1000+offset)?'Expired':h.state;
         const tagCls=st==='active'?'green':st==='paused'?'amber':'neutral';
-        return [h.day,`<span class="tag ${h.team}">${groups[h.team]}</span>`,h.period+' break',`<b>${h.scanned}</b>`,`<span class="tag ${tagCls}">${esc(st)}</span>`,when(h.deadline)];
+        return [h.day,`<span class="tag ${h.team}">${groups[h.team]}</span>`,esc(sessionLabel(h)),`<b>${h.scanned}</b>`,`<span class="tag ${tagCls}">${esc(st)}</span>`,when(h.deadline)];
       }))}</section>`;
     $('board').dataset.key=key;
     if(!data.local&&$('phoneStatusWrap')){
@@ -586,10 +587,14 @@ function qrPage(poll){
   const reqHtml=deviceRequests();
   if($('qrRequests').innerHTML!==reqHtml)$('qrRequests').innerHTML=reqHtml;
   sid=s.id;
-  const listP=members(s.day,s.team).sort(byNameId),m=recordOn(s.day),count=listP.filter(p=>m[s.period].includes(p.id)).length;
+  const listP=members(s.day,s.team).sort(byNameId),m=recordOn(s.day);
+  const scannedIds=s.name?new Set((data.scans||[]).filter(x=>x.session_id===s.id&&x.result==='Present').map(x=>x.user_id)):null;
+  const isIn=p=>scannedIds?scannedIds.has(p.id):m[s.period].includes(p.id);
+  const statusOf=p=>scannedIds?(scannedIds.has(p.id)?'Present':'Unrecorded'):markOf(m,s.period,p.id);
+  const count=listP.filter(isIn).length;
   const filtered=listP.filter(p=>(p.name+' '+p.personId).toLowerCase().includes(qrSearch.toLowerCase()));
   const liveHtml=progressBar('Live attendance ('+count+' scanned)',count,listP.length,s.team==='fashion'?'blue':'green')+
-    table(['Student','ID','Status'],filtered.map(p=>[esc(p.name),esc(p.personId),badge(markOf(m,s.period,p.id))]));
+    table(['Student','ID','Status'],filtered.map(p=>[esc(p.name),esc(p.personId),badge(statusOf(p))]));
   if($('liveRows').dataset.html!==liveHtml){
     preserveScroll(()=>{$('liveRows').innerHTML=liveHtml;});
     $('liveRows').dataset.html=liveHtml;
