@@ -14,6 +14,18 @@ ROOT = Path(__file__).resolve().parent
 DATA = Path(os.environ.get('ATTENDANCE_DATA', ROOT / 'data'))
 DATA.mkdir(mode=0o700, exist_ok=True)
 DB = DATA / 'attendance.sqlite3'
+DATABASE_URL = os.getenv('DATABASE_URL', '').strip()
+if DATABASE_URL.startswith('postgres://'):
+    DATABASE_URL = 'postgresql://' + DATABASE_URL[len('postgres://'):]
+USE_PG = bool(DATABASE_URL)
+if USE_PG:
+    import psycopg
+    from psycopg.rows import dict_row
+    INTEGRITY_ERROR = (sqlite3.IntegrityError, psycopg.IntegrityError)
+    PROGRAMMING_ERROR = (sqlite3.ProgrammingError, psycopg.ProgrammingError)
+else:
+    INTEGRITY_ERROR = (sqlite3.IntegrityError,)
+    PROGRAMMING_ERROR = (sqlite3.ProgrammingError,)
 PORT = int(os.getenv('PORT','8765'))
 HOST = os.getenv('HOST','127.0.0.1')
 LOCAL = f'http://127.0.0.1:{PORT}'
@@ -22,17 +34,26 @@ ALLOW_REMOTE_ADMIN = os.getenv('ATTENDANCE_ALLOW_REMOTE_ADMIN') == '1'
 if PUBLIC != LOCAL and (urlsplit(PUBLIC).scheme!='https' or not urlsplit(PUBLIC).hostname
                         or urlsplit(PUBLIC).path or '?' in PUBLIC or '#' in PUBLIC):
     raise ValueError('ATTENDANCE_URL must be a public HTTPS origin')
-secret = DATA/'signing.key'
-if not secret.exists():
-    with secret.open('xb') as f:
-        f.write(secrets.token_bytes(32))
-signer = URLSafeSerializer(secret.read_bytes(),salt='attendance-v1',signer_kwargs={'digest_method':hashlib.sha256})
+signing_env = os.getenv('ATTENDANCE_SIGNING_KEY', '').strip()
+if signing_env:
+    secret_bytes = hashlib.sha256(signing_env.encode()).digest()
+else:
+    secret = DATA/'signing.key'
+    if not secret.exists():
+        with secret.open('xb') as f:
+            f.write(secrets.token_bytes(32))
+    secret_bytes = secret.read_bytes()
+signer = URLSafeSerializer(secret_bytes,salt='attendance-v1',signer_kwargs={'digest_method':hashlib.sha256})
 app = Flask(__name__,static_folder='smart',static_url_path='/assets')
 app.config['MAX_CONTENT_LENGTH']=12 * 1024 * 1024
-with sqlite3.connect(DB) as conn:
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.executescript((ROOT/'smart'/'schema.sql').read_text(encoding='utf-8-sig'))
-conn.close()
+if USE_PG:
+    with psycopg.connect(DATABASE_URL, autocommit=True) as conn:
+        conn.execute((ROOT/'smart'/'schema_pg.sql').read_text(encoding='utf-8-sig'))
+else:
+    with sqlite3.connect(DB) as conn:
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.executescript((ROOT/'smart'/'schema.sql').read_text(encoding='utf-8-sig'))
+    conn.close()
 dummy=generate_password_hash(secrets.token_urlsafe(24))
 instance=secrets.token_hex(16)
 
@@ -43,7 +64,21 @@ def digest(s):
     return hashlib.sha256(s.encode()).hexdigest()
 
 def run(sql,*params):
+    if USE_PG:
+        if sql.startswith('PRAGMA') or sql=='BEGIN IMMEDIATE':
+            return None
+        return g.db.execute(sql.replace('?','%s'),params)
     return g.db.execute(sql,params)
+
+def insert_id(sql,*params):
+    if USE_PG:
+        return run(sql+' RETURNING id',*params).fetchone()['id']
+    return run(sql,*params).lastrowid
+
+def insert_ignore(sql,*params):
+    if USE_PG:
+        return run(sql+' ON CONFLICT DO NOTHING',*params)
+    return run(sql.replace('INSERT INTO','INSERT OR IGNORE INTO',1),*params)
 
 def rows(sql,*params):
     return [dict(r) for r in run(sql,*params)]
@@ -77,7 +112,7 @@ def event(kind,detail,sid=None,student=None):
         now(),g.user['id'] if g.user else None,sid,student,kind,detail,g.ip)
 
 def public_user(uid):
-    u=one("SELECT id,login,name,mobile,role,groups,start,end,active FROM users WHERE id=? AND active=1",uid)
+    u=one('SELECT id,login,name,mobile,role,groups,start,"end",active FROM users WHERE id=? AND active=1',uid)
     if u and (u['role']=='admin' or enrolled(u,today())):
         u['team']=team_on(u,today())
         return u
@@ -96,11 +131,14 @@ def prepare():
         g.body=request.get_json() if request.is_json else request.form.to_dict()
         if not isinstance(g.body,dict):
             abort(400)
-    g.db=sqlite3.connect(DB,timeout=10)
-    g.db.row_factory=sqlite3.Row
-    run('PRAGMA foreign_keys=ON')
-    if request.method=='POST':
-        run('BEGIN IMMEDIATE')
+    if USE_PG:
+        g.db=psycopg.connect(DATABASE_URL,row_factory=dict_row,connect_timeout=10)
+    else:
+        g.db=sqlite3.connect(DB,timeout=10)
+        g.db.row_factory=sqlite3.Row
+        run('PRAGMA foreign_keys=ON')
+        if request.method=='POST':
+            run('BEGIN IMMEDIATE')
     g.token=digest(request.cookies.get('attendance',''))
     auth=one('SELECT user_id FROM auth WHERE token=? AND expires>?',g.token,now())
     g.user=public_user(auth['user_id']) if auth else None
@@ -128,9 +166,10 @@ def close(error):
 def error(e):
     return jsonify(error=e.description),e.code
 
-@app.errorhandler(sqlite3.IntegrityError)
 def conflict(e):
     return jsonify(error='That ID or name already exists. Check your selection.'),409
+for _err in INTEGRITY_ERROR:
+    app.errorhandler(_err)(conflict)
 
 @app.get('/')
 def home():
@@ -197,7 +236,7 @@ def login():
     run('DELETE FROM attempts WHERE ts<?',now()-300)
     if one('SELECT count(*) n FROM attempts WHERE login=? OR ip=?',login.lower(),g.ip)['n']>=20:
         abort(429,'Too many attempts. Wait five minutes.')
-    u=one('SELECT * FROM users WHERE login=? AND active=1',login)
+    u=one('SELECT * FROM users WHERE LOWER(login)=LOWER(?) AND active=1',login)
     if not g.local and not ALLOW_REMOTE_ADMIN and u and u['role']=='admin':
         u=None
     supplied=g.body.get('password','')
@@ -263,7 +302,7 @@ def team_on(u,d):
 
 def students():
     return rows("""SELECT u.id,u.login,coalesce(r.enrollment,u.login) personId,u.name,u.role,u.mobile,
-                   u.start,u.end,u.groups,u.active,d.device IS NOT NULL bound,d.browser,u.password!='' ready,
+                   u.start,u."end",u.groups,u.active,d.device IS NOT NULL bound,d.browser,u.password!='' ready,
                    EXISTS(SELECT 1 FROM id_login WHERE student=u.id) idLogin
                    FROM users u LEFT JOIN roster_ids r ON r.student=u.id
                    JOIN users d ON d.id=coalesce(r.primary_student,u.id)
@@ -287,9 +326,9 @@ def account():
     d=valid_day(g.body.get('day',today()))
     if action=='create':
         t=choice('team',TEAMS)
-        uid=run("""INSERT INTO users(name,login,password,role,mobile,start,groups,created)
+        uid=insert_id("""INSERT INTO users(name,login,password,role,mobile,start,groups,created)
                    VALUES(?,?,?,?,?,?,?,?)""",field('name'),login_id(),password(),choice('role',('leader','student')),
-                   field('mobile',30,True),d,json.dumps({d:t}),now()).lastrowid
+                   field('mobile',30,True),d,json.dumps({d:t}),now())
     else:
         uid=number('id')
         u=one('SELECT * FROM users WHERE id=?',uid)
@@ -307,7 +346,7 @@ def account():
         elif action=='remove':
             if not enrolled(u,d):
                 abort(400)
-            run('UPDATE users SET end=? WHERE id=?',d,uid)
+            run('UPDATE users SET "end"=? WHERE id=?',d,uid)
         elif action=='reset':
             run('UPDATE users SET device=NULL,browser=NULL WHERE id=?',device_owner(uid))
         elif action=='register':
@@ -338,7 +377,12 @@ def request_device():
         event('Alert','Registration request from another registered browser',student=uid)
         g.log_failure=True
         abort(403,'This browser is already registered to another student.')
-    run('INSERT OR REPLACE INTO device_requests VALUES(?,?,?,?)',uid,key,request.user_agent.string[:350],now())
+    if USE_PG:
+        run('''INSERT INTO device_requests(student,device,browser,ts) VALUES(?,?,?,?)
+               ON CONFLICT (student) DO UPDATE SET device=EXCLUDED.device,browser=EXCLUDED.browser,ts=EXCLUDED.ts''',
+            uid,key,request.user_agent.string[:350],now())
+    else:
+        run('INSERT OR REPLACE INTO device_requests VALUES(?,?,?,?)',uid,key,request.user_agent.string[:350],now())
     event('Device request','Pending verification',student=uid)
     return jsonify(ok=True,pairing=pairing_code(key))
 
@@ -383,10 +427,10 @@ def transfer():
                 if t not in TEAMS: raise ValueError
             for k in ('start','end'):
                 if p.get(k): valid_day(p[k])
-            ids[old]=run("""INSERT INTO users(name,login,role,password,mobile,start,end,groups,created)
+            ids[old]=insert_id("""INSERT INTO users(name,login,role,password,mobile,start,"end",groups,created)
                 VALUES(?,?,'student','',?,?,?,?,?)""",p['name'],login,p.get('mobile',''),p.get('start',''),
-                p.get('end',''),json.dumps(changes),now()).lastrowid
-            run('INSERT OR IGNORE INTO id_login(student) VALUES(?)',ids[old])
+                p.get('end',''),json.dumps(changes),now())
+            insert_ignore('INSERT INTO id_login(student) VALUES(?)',ids[old])
         for d,m in g.body['days'].items():
             valid_day(d)
             for old,uid in ids.items():
@@ -394,7 +438,7 @@ def transfer():
                 run('INSERT INTO days VALUES(?,?,?,?,?)',d,uid,*vals,int(old in m['finished']))
         event('Imported',f"{len(ids)} students and {len(g.body['days'])} dates")
         return jsonify(ok=True)
-    except (ValueError,KeyError,TypeError,AttributeError,sqlite3.ProgrammingError):
+    except (ValueError,KeyError,TypeError,AttributeError,*PROGRAMMING_ERROR):
         abort(400,'Invalid attendance backup. Export it from the original file.')
 
 @app.post('/api/attendance')
@@ -412,7 +456,7 @@ def mark():
         if target and target not in ids: abort(409,'Student changed teams. Refresh and retry.')
     changes=[]
     for uid in ids:
-        run('INSERT OR IGNORE INTO days(day,student) VALUES(?,?)',d,uid)
+        insert_ignore('INSERT INTO days(day,student) VALUES(?,?)',d,uid)
         old=one('SELECT before,after,finished FROM days WHERE day=? AND student=?',d,uid)
         if action=='finish':
             run('UPDATE days SET before=coalesce(before,0),after=coalesce(after,0),finished=1 WHERE day=? AND student=?',d,uid)
@@ -434,8 +478,8 @@ def change_session():
         period=choice('period',PERIODS)
         if not roster_for(d,team): abort(400,'Add participants to this team first.')
         run("UPDATE sessions SET state='stopped' WHERE day=? AND team=? AND period=?",d,team,period)
-        sid=run("""INSERT INTO sessions(team,day,period,deadline,ttl,state)
-                VALUES(?,?,?,?,?,'active')""",team,d,period,now()+60*number('minutes',1,480),number('ttl',15,180)).lastrowid
+        sid=insert_id("""INSERT INTO sessions(team,day,period,deadline,ttl,state)
+                VALUES(?,?,?,?,?,'active')""",team,d,period,now()+60*number('minutes',1,480),number('ttl',15,180))
     else:
         sid=number('id')
         s=session_by_id(sid)
@@ -460,7 +504,7 @@ def qr_value(s):
 
 # A valid camera scan may need time for sign-in and first-device approval.
 # The continuation is bound to this browser, not usable as a new QR.
-continuations=URLSafeSerializer(secret.read_bytes(),salt='scan-sign-in',signer_kwargs={'digest_method':hashlib.sha256})
+continuations=URLSafeSerializer(secret_bytes,salt='scan-sign-in',signer_kwargs={'digest_method':hashlib.sha256})
 
 @app.post('/api/scan-start')
 def scan_start():
@@ -577,7 +621,7 @@ def check():
     run('UPDATE users SET device=?,browser=? WHERE id=?',device,osname+' · '+ua,primary)
     run('DELETE FROM device_requests WHERE student=?',uid)
     # Keep the other period and all existing manual marks intact.
-    run('INSERT OR IGNORE INTO days(day,student) VALUES(?,?)',d,uid)
+    insert_ignore('INSERT INTO days(day,student) VALUES(?,?)',d,uid)
     run(f'UPDATE days SET {period}=1 WHERE day=? AND student=?',d,uid)
     log('Present')
     event('Check-in',f'{d} {period} changed from {record[period] if record else None} to present',sid,uid)
@@ -605,7 +649,7 @@ def file_in():
             abort(400,'Invalid or oversized image.')
     else:
         abort(400,'Upload a PDF, PNG, JPEG or WebP file.')
-    return run('INSERT INTO files(name,content) VALUES(?,?)','attachment.'+ext,data).lastrowid
+    return insert_id('INSERT INTO files(name,content) VALUES(?,?)','attachment.'+ext,data)
 
 def task_by_id(tid):
     t=one('SELECT * FROM tasks WHERE id=? AND deleted=0',tid)
@@ -649,8 +693,8 @@ def change_task():
         run('''UPDATE tasks SET title=?,description=?,team=?,priority=?,start=?,deadline=?,assigned=?,status=?,
                reference=?,version=version+? WHERE id=?''',*vals,int(changed),tid)
     else:
-        tid=run('''INSERT INTO tasks(title,description,team,priority,start,deadline,assigned,status,reference)
-                   VALUES(?,?,?,?,?,?,?,?,?)''',*vals).lastrowid
+        tid=insert_id('''INSERT INTO tasks(title,description,team,priority,start,deadline,assigned,status,reference)
+                   VALUES(?,?,?,?,?,?,?,?,?)''',*vals)
     audit_change('Task '+action,[tid,vals])
     return jsonify(id=tid)
 
@@ -690,7 +734,7 @@ def attachment(fid):
         if not t or not allowed(t,g.user['id']): abort(403)
     f=one('SELECT * FROM files WHERE id=?',fid)
     if not f: abort(404)
-    return send_file(io.BytesIO(f['content']),as_attachment=True,download_name=f['name'],mimetype='application/octet-stream')
+    return send_file(io.BytesIO(bytes(f['content'])),as_attachment=True,download_name=f['name'],mimetype='application/octet-stream')
 
 def tasks_for(people):
     admin=g.user['role']=='admin'
