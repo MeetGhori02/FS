@@ -684,8 +684,8 @@ function dailyCustomPage(custom){
   </section>`;
 }
 
-function customExportData(){
-  const allCustom=(data?.daySessions||[]).filter(s=>s.name&&(!filterMonth||s.day.startsWith(filterMonth))&&(!filterTeam||s.team===filterTeam));
+function customExportData(onlyDate=''){
+  const allCustom=(data?.daySessions||[]).filter(s=>s.name&&(!onlyDate?(!filterMonth||s.day.startsWith(filterMonth)):s.day===onlyDate)&&(!filterTeam||s.team===filterTeam));
   if(!allCustom.length)return null;
   const sm=sessionMarkMap();
   const activeWithPresent=new Set((data?.sessionMarks||[]).filter(m=>m.present===1).map(m=>m.session_id));
@@ -693,6 +693,9 @@ function customExportData(){
   const headers=['Date','No.','Name','ID','Mobile number','Group',...names];
   const rows=[];
   const dates=[...new Set(allCustom.map(s=>s.day))].sort().reverse();
+  const fmt=d=>{const [y,m,day]=d.split('-');return day+'-'+m+'-'+y;};
+  let totalPresent=0,totalAbsent=0,totalStudents=0;
+  const sessPres=names.map(()=>0),sessAbs=names.map(()=>0);
   for(const d of dates){
     for(const k of Object.keys(groups)){
       if(filterTeam&&filterTeam!==k)continue;
@@ -700,40 +703,190 @@ function customExportData(){
       if(!daySes.length)continue;
       const people=members(d,k).filter(p=>!filterPerson||p.id===+filterPerson).sort(byNameId);
       if(!people.length)continue;
+      totalStudents+=people.length;
       const tot=names.map(()=>0),taken=names.map(()=>0);
       people.forEach((p,i)=>{
         const vals=names.map((nm,j)=>{
           const matching=daySes.filter(s=>s.name===nm);
           if(!matching.length)return '—';
           const marks=matching.map(s=>sm.get(s.id+':'+p.id));
-          if(marks.some(v=>v===1)){tot[j]++;taken[j]++;return 'Present';}
-          if(marks.some(v=>v===0)||matching.some(s=>activeWithPresent.has(s.id))){taken[j]++;return 'Absent';}
+          if(marks.some(v=>v===1)){tot[j]++;taken[j]++;sessPres[j]++;totalPresent++;return 'Present';}
+          if(marks.some(v=>v===0)||matching.some(s=>activeWithPresent.has(s.id))){taken[j]++;sessAbs[j]++;totalAbsent++;return 'Absent';}
           return 'Unrecorded';
         });
-        rows.push([d,i+1,p.name,p.personId,p.mobile||'',groups[k],...vals]);
+        rows.push([fmt(d),i+1,p.name,p.personId,p.mobile||'',groups[k],...vals]);
       });
-      rows.push([d,'','Total present','','',groups[k],...tot.map((v,j)=>taken[j]?v+' of '+people.length:'—')]);
+      rows.push([fmt(d),'','Total present','','',groups[k],...tot.map((v,j)=>taken[j]?`${v} of ${people.length} (${Math.round(100*v/taken[j])}%)`:'—')]);
     }
   }
-  return {headers,rows,names};
+  const sessionStats=names.map((nm,j)=>{
+    const t=sessPres[j]+sessAbs[j];
+    return {name:nm,present:sessPres[j],absent:sessAbs[j],total:t,pct:t?Math.round(100*sessPres[j]/t)+'%':'—'};
+  });
+  const overallTot=totalPresent+totalAbsent;
+  const periodLabel=onlyDate?fmt(onlyDate):(filterMonth?new Date(filterMonth+'-01T00:00:00').toLocaleDateString('en-GB',{month:'long',year:'numeric'}):'All dates');
+  const teamLabel=filterTeam?groups[filterTeam]:'Art & Craft & Fashion Show';
+  return {
+    headers,
+    rows,
+    names,
+    rawDates:dates,
+    meta:{
+      periodLabel,
+      teamLabel,
+      totalStudents,
+      totalSessions:names.length,
+      totalPresent,
+      totalAbsent,
+      sessionStats,
+      overallPct:overallTot?Math.round(100*totalPresent/overallTot)+'%':'—'
+    }
+  };
 }
 
 async function sessionExcelBuffer(title,exp){
   const wb=new ExcelJS.Workbook();
-  const ws=wb.addWorksheet('Attendance');
-  ws.addRow([title]);
-  ws.getRow(1).font={bold:true,size:14,color:{argb:'FF493594'}};
-  ws.addRow(exp.headers);
-  const hr=ws.getRow(2);
-  hr.font={bold:true,color:{argb:'FFFFFFFF'}};
-  hr.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF493594'}};
-  for(const r of exp.rows){
-    const row=ws.addRow(r);
-    if(!r[1]){row.font={bold:true};row.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF4F2FF'}};}
-  }
-  ws.columns.forEach((col,i)=>{
-    col.width=i===0?12:i===1?6:i===2?22:i===3?16:i===4?15:i===5?15:16;
+  wb.creator='Rollcall';
+  wb.created=new Date();
+  const ws=wb.addWorksheet('Attendance',{
+    views:[{state:'frozen',xSplit:3,ySplit:5}],
+    pageSetup:{orientation:'landscape',paperSize:9,fitToPage:true,fitToWidth:1,fitToHeight:0,margins:{left:0.3,right:0.3,top:0.4,bottom:0.4,header:0.2,footer:0.2}}
   });
+  const colCount=exp.headers.length;
+  const lastCol=colCount;
+  const thinBorder={top:{style:'thin',color:{argb:'FFE2E0F0'}},left:{style:'thin',color:{argb:'FFE2E0F0'}},bottom:{style:'thin',color:{argb:'FFE2E0F0'}},right:{style:'thin',color:{argb:'FFE2E0F0'}}};
+  const totalBorder={top:{style:'medium',color:{argb:'FF4C3A99'}},left:{style:'thin',color:{argb:'FFD1C9F5'}},bottom:{style:'medium',color:{argb:'FF4C3A99'}},right:{style:'thin',color:{argb:'FFD1C9F5'}}};
+
+  // Row 1: Dark indigo banner title
+  const r1=ws.addRow([title||'Participant attendance']);
+  ws.mergeCells(1,1,1,lastCol);
+  r1.height=36;
+  const c1=ws.getCell(1,1);
+  c1.font={name:'Calibri',bold:true,size:16,color:{argb:'FFFFFFFF'}};
+  c1.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FF1E1B4B'}};
+  c1.alignment={vertical:'middle',horizontal:'left',indent:1};
+
+  // Row 2: Subtitle bar (period / team / session count / exported date)
+  const m=exp.meta||{};
+  const subtitle=`${m.periodLabel||''}   •   ${m.teamLabel||'All teams'}   •   ${m.totalSessions??exp.names.length} session(s)   •   Exported ${new Date().toLocaleDateString('en-GB')}`;
+  const r2=ws.addRow([subtitle]);
+  ws.mergeCells(2,1,2,lastCol);
+  r2.height=22;
+  const c2=ws.getCell(2,1);
+  c2.font={name:'Calibri',bold:true,size:10,color:{argb:'FF4338CA'}};
+  c2.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF1EEFF'}};
+  c2.alignment={vertical:'middle',horizontal:'left',indent:1};
+
+  // Row 3: KPI summary strip + per-session Present / Absent / % directly above each session column
+  const r3=ws.addRow([]);
+  r3.height=28;
+  for(let col=1;col<=lastCol;col++){
+    const cell=r3.getCell(col);
+    cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFAF9FF'}};
+    cell.border={top:{style:'thin',color:{argb:'FFE2E0F0'}},bottom:{style:'thin',color:{argb:'FFE2E0F0'}},left:{style:'thin',color:{argb:'FFE2E0F0'}},right:{style:'thin',color:{argb:'FFE2E0F0'}}};
+  }
+  const sBlocks=[
+    {c:1,w:3,txt:`Students: ${m.totalStudents??'—'}`,fg:'FF1E1B4B'},
+    {c:4,w:3,txt:`Sessions: ${m.totalSessions??exp.names.length}`,fg:'FF4338CA'}
+  ];
+  for(const b of sBlocks){
+    if(b.c>lastCol)continue;
+    const endC=Math.min(lastCol,b.c+b.w-1);
+    if(endC>b.c)ws.mergeCells(3,b.c,3,endC);
+    const cell=ws.getCell(3,b.c);
+    cell.value=b.txt;
+    cell.font={name:'Calibri',bold:true,size:10,color:{argb:b.fg}};
+    cell.alignment={vertical:'middle',horizontal:'left',indent:1};
+  }
+  const sStats=m.sessionStats||[];
+  const sessionPalette=['FF4338CA','FF0F766E','FF7E22CE','FF1D4ED8','FF15803D','FFBE123C','FFB45309','FF0E7490'];
+  const baseEnd=6;
+  const sessEnd=baseEnd+exp.names.length;
+  sStats.forEach((st,j)=>{
+    const col=baseEnd+1+j;
+    const cell=ws.getCell(3,col);
+    cell.value=st.total?`P: ${st.present} | A: ${st.absent} | ${st.pct}`:'—';
+    cell.font={name:'Calibri',bold:true,size:9.5,color:{argb:sessionPalette[j%sessionPalette.length]}};
+    cell.alignment={vertical:'middle',horizontal:'center',wrapText:true};
+    cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF1EEFF'}};
+  });
+
+  // Row 4: Thin visual spacer
+  const r4=ws.addRow([]);
+  r4.height=8;
+
+  // Row 5: Coloured column headers (unique harmonious tint per session!)
+  const hr=ws.addRow(exp.headers);
+  hr.height=28;
+  hr.eachCell({includeEmpty:true},(cell,colNum)=>{
+    let bg='FF4C3A99';
+    if(colNum>baseEnd&&colNum<=sessEnd){
+      bg=sessionPalette[(colNum-baseEnd-1)%sessionPalette.length];
+    }else if(colNum>sessEnd){
+      bg='FF1E293B';
+    }
+    cell.font={name:'Calibri',bold:true,size:10,color:{argb:'FFFFFFFF'}};
+    cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:bg}};
+    cell.alignment={vertical:'middle',horizontal:colNum===3?'left':'center',wrapText:true};
+    cell.border={top:{style:'thin',color:{argb:bg}},left:{style:'thin',color:{argb:'FFFFFFFF'}},bottom:{style:'medium',color:{argb:'FF1E1B4B'}},right:{style:'thin',color:{argb:'FFFFFFFF'}}};
+  });
+
+  // Enable Excel AutoFilter on header row
+  ws.autoFilter={from:{row:5,column:1},to:{row:5,column:lastCol}};
+
+  // Data rows + summary total rows
+  exp.rows.forEach((r,idx)=>{
+    const isTotal=!r[1];
+    const row=ws.addRow(r);
+    row.height=isTotal?24:21;
+    const zebra=idx%2===0?'FFFFFFFF':'FFF8F7FC';
+    row.eachCell({includeEmpty:true},(cell,colNum)=>{
+      const val=String(r[colNum-1]??'');
+      if(isTotal){
+        cell.font={name:'Calibri',bold:true,size:10,color:{argb:'FF1E1B4B'}};
+        cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFEDE9FE'}};
+        cell.border=totalBorder;
+        cell.alignment={vertical:'middle',horizontal:colNum===3?'left':'center'};
+        return;
+      }
+      cell.border=thinBorder;
+      cell.font={name:'Calibri',bold:colNum===3,size:10,color:{argb:'FF1F1E33'}};
+      cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:colNum===6?'FFEDE9FE':zebra}};
+      cell.alignment={vertical:'middle',horizontal:colNum===3?'left':'center'};
+
+      if(colNum===6){
+        cell.font={name:'Calibri',bold:true,size:9.5,color:{argb:val==='Art & Craft'?'FF5B21B6':'FF1D4ED8'}};
+        cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:val==='Art & Craft'?'FFF3E8FF':'FFE0F2FE'}};
+      }else if(colNum>baseEnd&&colNum<=sessEnd){
+        if(val==='Present'){
+          cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFD1FAE5'}};
+          cell.font={name:'Calibri',bold:true,size:10,color:{argb:'FF065F46'}};
+        }else if(val==='Absent'){
+          cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEE2E2'}};
+          cell.font={name:'Calibri',bold:true,size:10,color:{argb:'FF991B1B'}};
+        }else if(val==='Unrecorded'){
+          cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFFEF3C7'}};
+          cell.font={name:'Calibri',bold:false,size:9.5,color:{argb:'FF92400E'}};
+        }else{
+          cell.fill={type:'pattern',pattern:'solid',fgColor:{argb:'FFF3F4F6'}};
+          cell.font={name:'Calibri',size:9.5,color:{argb:'FF6B7280'}};
+        }
+      }
+    });
+  });
+
+  // Auto-fit column widths with generous padding
+  ws.columns.forEach((col,i)=>{
+    const headerLen=String(exp.headers[i]||'').length;
+    let maxLen=headerLen;
+    for(const r of exp.rows){
+      const l=String(r[i]??'').length;
+      if(l>maxLen)maxLen=l;
+    }
+    const minW=i===0?13:i===1?6:i===2?22:i===3?14:i===4?15:i===5?15:i>sessEnd?10:15;
+    col.width=Math.min(34,Math.max(minW,maxLen+3));
+  });
+
   return wb.xlsx.writeBuffer();
 }
 
@@ -783,32 +936,35 @@ function attendanceReport(historyMode=false){
   const cellBg=v=>v==='Present'?'background:#DCFCE7;color:#166534;font-weight:700':v==='Absent'?'background:#FEE2E2;color:#991B1B;font-weight:700':v==='Unrecorded'?'background:#FEF9C3;color:#854D0E;font-weight:600':'color:var(--muted)';
   const fmtDate=d=>{const [y,m,day]=d.split('-');return day+'-'+m+'-'+y;};
   if(exp){
+    const rawFromFmt=s=>{const [day,m,y]=s.split('-');return y+'-'+m+'-'+day;};
     const dataRows=exp.rows.filter(r=>r[1]);
-    const vals=dataRows.flatMap(r=>r.slice(6)).filter(s=>s==='Present'||s==='Absent');
-    const rate=pct(vals.filter(x=>x==='Present').length,vals.length);
+    const m=exp.meta||{};
+    const rate=m.overallPct||'—';
+    const valsCount=(m.totalPresent||0)+(m.totalAbsent||0);
     const byDate=new Map();
     for(const r of exp.rows){
       if(!byDate.has(r[0]))byDate.set(r[0],[]);
       byDate.get(r[0]).push(r);
     }
-    // Organize Date -> Month -> Year clearly
-    const sortedDates=[...byDate.keys()].sort().reverse();
-    const cards=sortedDates.map(d=>{
-      const dRows=byDate.get(d);
+    const sortedDates=[...exp.rawDates].sort().reverse();
+    const sessEnd=6+exp.names.length;
+    const cards=sortedDates.map(rawD=>{
+      const dispD=fmtDate(rawD);
+      const dRows=byDate.get(dispD)||[];
       const presentCols=exp.names.filter((_,j)=>dRows.some(r=>r[1]&&r[6+j]!=='—'));
       const headers=['DATE','NO.','NAME','ID','MOBILE NUMBER','GROUP',...presentCols];
       const idxList=presentCols.map(nm=>exp.names.indexOf(nm));
-      const trs=dRows.filter(r=>r[1]).map(r=>`<tr><td style="white-space:nowrap">${fmtDate(r[0])}</td><td>${r[1]}</td><td><b>${esc(r[2])}</b></td><td>${esc(r[3])}</td><td>${esc(r[4]||'')}</td><td>${esc(r[5])}</td>${idxList.map(idx=>`<td style="text-align:center;${cellBg(r[6+idx])}">${esc(r[6+idx])}</td>`).join('')}</tr>`).join('');
-      const totRows=dRows.filter(r=>!r[1]).map(r=>`<tr style="background:#F4F2FF;font-weight:700"><td colspan="5">${esc(r[2])} (${esc(r[5])})</td><td>${fmtDate(r[0])}</td>${idxList.map(idx=>`<td style="text-align:center">${esc(r[6+idx])}</td>`).join('')}</tr>`).join('');
+      const trs=dRows.filter(r=>r[1]).map(r=>`<tr><td style="white-space:nowrap">${r[0]}</td><td>${r[1]}</td><td><b>${esc(r[2])}</b></td><td>${esc(r[3])}</td><td>${esc(r[4]||'')}</td><td>${esc(r[5])}</td>${idxList.map(idx=>`<td style="text-align:center;${cellBg(r[6+idx])}">${esc(r[6+idx])}</td>`).join('')}</tr>`).join('');
+      const totRows=dRows.filter(r=>!r[1]).map(r=>`<tr style="background:#EDE9FE;font-weight:700"><td colspan="5">${esc(r[2])} (${esc(r[5])})</td><td>${r[0]}</td>${idxList.map(idx=>`<td style="text-align:center">${esc(r[6+idx])}</td>`).join('')}</tr>`).join('');
       return `<details open style="border:1px solid var(--line);border-radius:12px;margin-top:14px;overflow:hidden">
         <summary style="display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:var(--bg);cursor:pointer;list-style:none">
-          <span style="font-weight:700;color:var(--brand)">▾ ${fmtDate(d)}</span>
-          <span class="buttons">${btn('Excel','attExcelDate',d,'excel','download')}${btn('CSV','attCsvDate',d,'soft','download')}</span>
+          <span style="font-weight:700;color:var(--brand)">▾ ${dispD}</span>
+          <span class="buttons">${btn('Excel','attExcelDate',rawD,'excel','download')}${btn('CSV','attCsvDate',rawD,'soft','download')}</span>
         </summary>
         <div class="scroll"><table class="data" style="margin:0;border-collapse:collapse"><thead><tr>${headers.map(h=>`<th style="text-align:${h==='NAME'?'left':'center'};white-space:nowrap">${esc(h)}</th>`).join('')}</tr></thead><tbody>${trs}${totRows}</tbody></table></div>
       </details>`;
     }).join('');
-    return `<section class="panel"><div class="section-head"><div><h2>${historyMode?'All records':'Attendance report (session-wise)'}</h2><p class="muted" style="margin-top:2px">Organized by Date → Month → Year · <b>${rate}</b> present across ${vals.length} recorded marks · ${exp.names.length} session(s)</p></div>
+    return `<section class="panel"><div class="section-head"><div><h2>${historyMode?'All records':'Attendance report (session-wise)'}</h2><p class="muted" style="margin-top:2px">Organized by Date → Month → Year · <b>${rate}</b> present across ${valsCount} recorded marks · ${exp.names.length} session(s)</p></div>
       <div class="buttons">${btn('Excel - All dates','attExcel','','excel','download')}${btn('CSV - All dates','attCsv','','soft','download')}</div></div>
       <div class="filter-bar">${textField('month','Month (YYYY-MM)',filterMonth,'','month')}${groupSelect(filterTeam,true,'filterTeam')}${personSelect(filterPerson,'filterPerson')}${btn('Clear','clear','','ghost')}</div>
       ${cards||'<p class="empty">No attendance sessions found for this month.</p>'}</section>`;
@@ -1247,18 +1403,16 @@ document.addEventListener('click',async e=>{
     }
     if(a==='taskScope')return editTask(null,v);
     if(a==='attExcelDate'){
-      const exp=customExportData();
+      const exp=customExportData(v);
       if(exp){
-        const filtered={headers:exp.headers,names:exp.names,rows:exp.rows.filter(r=>r[0]===v)};
-        return fileDownload(await sessionExcelBuffer(v+' attendance',filtered),'attendance-'+v+'.xlsx');
+        return fileDownload(await sessionExcelBuffer('Participant attendance',exp),'attendance-'+v+'.xlsx');
       }
       return fileDownload(await attendanceWorkbook(v,attRows().filter(r=>r[0]===v)).xlsx.writeBuffer(),'attendance-'+v+'.xlsx');
     }
     if(a==='attCsvDate'){
-      const exp=customExportData();
+      const exp=customExportData(v);
       if(exp){
-        const filtered={headers:exp.headers,names:exp.names,rows:exp.rows.filter(r=>r[0]===v)};
-        return fileDownload('\uFEFF'+sessionCsvText(filtered),'attendance-'+v+'.csv');
+        return fileDownload('\uFEFF'+sessionCsvText(exp),'attendance-'+v+'.csv');
       }
       return fileDownload('\uFEFF'+csvText(v,attRows().filter(r=>r[0]===v)),'attendance-'+v+'.csv');
     }
