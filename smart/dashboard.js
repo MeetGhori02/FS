@@ -564,7 +564,7 @@ async function camera(){
 function startQR(){
   form('Start QR attendance',`<p class="muted">Date: <b>${data.today}</b> (Today)</p>`+groupSelect(group)+
     textField('name','Session name','','placeholder="Enter any session name" maxlength="80" required')+
-    '<p class="muted">The QR code automatically changes after each student scans it. Click End session when finished.</p>',
+    '<p class="muted">The QR code automatically refreshes every 3 seconds. Students who scan in time keep their authorized session to finish submitting.</p>',
     async v=>{sid=(await api('session',{...v,day:data.today,action:'start'})).id;group=v.team;activeDate=dateInput.value=data.today;loadDayLabel()},'Start session');
 }
 
@@ -673,12 +673,18 @@ function tick(){
   const s=data.sessions.find(x=>x.id===sid),t=Math.floor(Date.now()/1000+offset);
   const img=$('qrImage');
   if(!s||s.deadline<=t||s.state!=='active'){img.hidden=true;$('clock').textContent=s?.state==='paused'?'Session paused':'Session closed';return}
-  const key=s.ttl?s.id+'-'+s.generation+'-'+Math.floor(t/s.ttl):s.id+'-'+s.generation;
+  const ttl=s.ttl||3;
+  const key=s.id+'-'+s.generation+'-'+Math.floor(t/ttl);
   if(qrKey!==key){
-    qrKey=key;img.hidden=true;img.onload=()=>{if(qrKey===key)img.hidden=false};img.onerror=()=>qrKey='';
-    img.src='/api/qr/'+sid+'?v='+key;
+    qrKey=key;
+    const url='/api/qr/'+sid+'?v='+key;
+    const next=new Image();
+    next.onload=()=>{if(qrKey===key){img.src=url;img.hidden=false;}};
+    next.onerror=()=>{if(qrKey===key)qrKey='';};
+    next.src=url;
   }
-  $('clock').textContent=s.ttl?'Code expires in '+Math.min(s.ttl-t%s.ttl,s.deadline-t)+'s · '+Math.ceil((s.deadline-t)/60)+' min remaining':'Rotates automatically after each scan';
+  const rem=ttl-(t%ttl);
+  $('clock').textContent=`New QR in ${rem}s · Auto-rotates every ${ttl}s`;
 }
 
 const markOf=(m,k,id)=>m[k].includes(id)?'Present':m.recorded[k].includes(id)?'Absent':'Unrecorded';
