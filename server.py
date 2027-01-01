@@ -508,7 +508,7 @@ def fashion_teams_list():
 def manage_fashion_team():
     require('admin')
     ensure_fashion_teams()
-    action=choice('action',('create','rename','delete','add_member','remove_member'))
+    action=choice('action',('create','rename','delete','add_member','add_members','remove_member'))
     if action=='create':
         name=field('name',80)
         raw_lead=g.body.get('leader_id')
@@ -545,6 +545,21 @@ def manage_fashion_team():
             abort(400,'Student not found.')
         insert_ignore('INSERT INTO fashion_team_members(team_id,student_id) VALUES(?,?)',tid,uid)
         audit_change('Fashion team member added',{'team_id':tid,'student_id':uid},uid)
+    elif action=='add_members':
+        raw=g.body.get('student_ids') or []
+        if not isinstance(raw,list) or not raw:
+            abort(400,'Select at least one student.')
+        added=[]
+        for item in raw:
+            try:
+                uid=int(item)
+            except (TypeError,ValueError):
+                abort(400,'Invalid student selection.')
+            if not one("SELECT id FROM users WHERE id=? AND role!='admin'",uid):
+                abort(400,'Student not found.')
+            insert_ignore('INSERT INTO fashion_team_members(team_id,student_id) VALUES(?,?)',tid,uid)
+            added.append(uid)
+        audit_change('Fashion team members added',{'team_id':tid,'student_ids':added})
     elif action=='remove_member':
         uid=number('student_id')
         run('DELETE FROM fashion_team_members WHERE team_id=? AND student_id=?',tid,uid)

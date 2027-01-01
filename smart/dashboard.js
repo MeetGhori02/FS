@@ -51,7 +51,7 @@ const progressBar=(title,n,count,tone='')=>{
   return `<div class="bar"><div class="flex"><b>${esc(title)}</b><span>${n} / ${count} · ${pct(n,count)}</span></div><div class="progress-track"><div class="progress-fill ${tone}" style="width:${p}%"></div></div></div>`;
 };
 
-let data, view='', sid=0, period='day', day=localDay(), pending=null, stream, timer, serial=0, qrKey='', offset=0, dailySession='', activeFashionTeam=1;
+let data, view='', sid=0, period='day', day=localDay(), pending=null, stream, timer, serial=0, qrKey='', offset=0, dailySession='', activeFashionTeam=1, seenScanId=null;
 let token=location.hash.startsWith('#check=')?location.hash.slice(7):'';
 let scanIntent=null,justSignedIn=false;
 let filterTeam='',filterPerson='',filterMonth='',taskMode='',search='',taskTeam='',taskPerson='',busy=false;
@@ -172,10 +172,55 @@ function installState(d){
   marks=recordOn(activeDate);
 }
 
+function scanNoticeText(s){
+  const p=roster.find(x=>x.id===s.user_id);
+  const name=p?.name||'Student';
+  const pid=p?.personId||p?.login||'';
+  const teamKey=p?groupOn(p,data?.today||localDay()):'';
+  const team=groups[teamKey]||'';
+  const ses=(data?.daySessions||[]).find(x=>x.id===s.session_id);
+  const sLabel=ses?.name||(ses?.period?ses.period+' break':'');
+  return `✓ ${name}${pid?' ('+pid+')':''}${team?' · '+team:''} marked Present${sLabel?' · '+sLabel:''}`;
+}
+function checkNewScans(d){
+  if(!admin()||!d?.scans)return;
+  const maxId=d.scans.reduce((m,s)=>s.id>m?s.id:m,0);
+  if(seenScanId===null){seenScanId=maxId;return;}
+  const fresh=d.scans.filter(s=>s.id>seenScanId&&s.result==='Present').sort((a,b)=>a.id-b.id);
+  seenScanId=Math.max(seenScanId,maxId);
+  if(fresh.length){
+    const latest=fresh[fresh.length-1];
+    const msg=fresh.length>1?`${scanNoticeText(latest)} (+${fresh.length-1} more)`:scanNoticeText(latest);
+    notify(msg);
+    const fs=document.fullscreenElement;
+    if(fs){
+      let pop=fs.querySelector('.fs-scan-toast');
+      if(!pop){
+        pop=document.createElement('div');
+        pop.className='fs-scan-toast';
+        pop.style.cssText='position:fixed;top:20px;left:50%;transform:translateX(-50%);z-index:99999;background:#065F46;color:#fff;padding:12px 22px;border-radius:12px;font-weight:700;font-size:15px;box-shadow:0 12px 30px rgba(0,0,0,.28);max-width:90vw;text-align:center;';
+        fs.appendChild(pop);
+      }
+      pop.textContent=msg;
+      pop.hidden=false;
+      clearTimeout(pop._t);
+      pop._t=setTimeout(()=>{pop.hidden=true;},4500);
+    }
+  }
+}
+
 function buildNotifications(){
   const items=[];
   const seen=+(localStorage.getItem('rollcall_seen_ts')||0);
   if(admin()){
+    for(const s of (data.scans||[]).filter(x=>x.result==='Present').slice(0,15)){
+      const p=roster.find(x=>x.id===s.user_id);
+      const team=p?groups[groupOn(p,data.today)]:'';
+      const pid=p?.personId||p?.login||'';
+      const ses=(data.daySessions||[]).find(x=>x.id===s.session_id);
+      const sLabel=ses?.name||(ses?.period?ses.period+' break':'');
+      items.push({ts:s.ts,kind:'success',title:`${p?.name||'Student'}${pid?' ('+pid+')':''} marked Present`,desc:`${team}${sLabel?' · '+sLabel:''} · ${when(s.ts)}`,nav:'qr',unread:s.ts>seen});
+    }
     for(const a of data.alerts||[]){
       items.push({ts:a.ts,kind:'danger',title:'Security alert · '+userName(a.student),desc:a.detail,nav:'settings',unread:a.ts>seen});
     }
@@ -245,6 +290,7 @@ async function refresh(poll=false){
       layout();loadDayLabel();
     }
     installState(d);
+    checkNewScans(d);
     if(poll&&view==='people'&&$('pendingDevices'))$('pendingDevices').innerHTML=deviceRequests();
     if(!poll&&!first)layout();
     else renderNotifs();
@@ -282,7 +328,7 @@ function drawView(poll=false){
     if(view==='sheet'){root.innerHTML=attendanceReport(true);return}
     if(view==='scan')return scanPage();
     if(view==='people')root.innerHTML='<div id="pendingDevices">'+deviceRequests()+'</div>'+peoplePage();
-    if(view==='fashion')root.innerHTML=fashionTeamsPage();
+    if(view==='fashion')return fashionTeamsPage(poll);
     if(view==='home'||view==='art')root.innerHTML=dashboard('');
     if(view==='tasks')root.innerHTML=tasksPage();
     if(view==='progress')root.innerHTML=progressPage()+updatesPage();
@@ -1033,10 +1079,13 @@ function taskScopeValue(t){
   if(t.scope==='all')return 'all';
   return t.team||'art';
 }
-function fashionTeamsPage(){
+function fashionTeamsPage(poll=false){
   const teams=fTeams();
   const cur=teams.find(t=>t.id===activeFashionTeam)||teams[0];
-  if(!cur)return '<section class="panel"><p class="empty">No Fashion Show teams found.</p></section>';
+  if(!cur){$('content').innerHTML='<section class="panel"><p class="empty">No Fashion Show teams found.</p></section>';return;}
+  const key=JSON.stringify([cur.id,teams.map(t=>[t.id,t.name,t.leader_id,t.members]),data.tasks.filter(t=>t.fashion_team_id).map(t=>[t.id,t.fashion_team_id])]);
+  const existing=$('ftBoard');
+  if(poll&&existing&&(existing.dataset.key===key||document.activeElement?.id==='ftAddSelect'))return;
   const lead=roster.find(p=>p.id===cur.leader_id);
   const memList=cur.members.map(id=>roster.find(p=>p.id===id)).filter(Boolean).sort(byNameId);
   const available=roster.filter(p=>p.active&&!cur.members.includes(p.id)).sort(byNameId);
@@ -1049,7 +1098,7 @@ function fashionTeamsPage(){
       <span class="fteam-lead">${l?esc(l.name):'No lead set'}</span>
     </button>`;
   }).join('');
-  return `<section class="panel">
+  $('content').innerHTML=`<section id="ftBoard" class="panel" data-key="${esc(key)}">
     <div class="section-head"><div><h2>Fashion Show Teams (${teams.length} Independent Teams)</h2><p class="muted" style="margin-top:2px">Each team manages its own students independently. Changes here automatically reflect in Task management.</p></div>
       <div class="buttons">${btn('New team','createFTeam','','','plus')}${btn('Go to Task management','nav','tasks','soft','tasks')}</div></div>
     <div class="fteam-grid">${cards}</div>
@@ -1065,6 +1114,7 @@ function fashionTeamsPage(){
       <div class="fteam-add-bar">
         <label>Add student to ${esc(cur.name)}<select id="ftAddSelect">${available.length?available.map(p=>`<option value="${p.id}">${esc(p.name)} · ${esc(p.personId)} (${groups[groupOn(p,data.today)]})</option>`).join(''):'<option value="">All active students added</option>'}</select></label>
         ${available.length?btn('Add student','ftAddMember',cur.id,'','plus'):''}
+        ${available.length?btn('Add multiple','ftAddMulti',cur.id,'soft','users'):''}
       </div>
       ${table(['#','Student','ID','Group',''],memList.map((p,i)=>[
         i+1,
@@ -1393,12 +1443,43 @@ document.addEventListener('click',async e=>{
     }
     if(a==='ftAddMember'){
       const sel=$('ftAddSelect');
-      if(!sel||!sel.value)return;
-      return act('fashion-team',{action:'add_member',team_id:+v,student_id:+sel.value});
+      if(!sel||!sel.value)return notify('Please select a student first.',true);
+      const stu=roster.find(x=>x.id===+sel.value);
+      const ft=fTeams().find(x=>x.id===+v);
+      await act('fashion-team',{action:'add_member',team_id:+v,student_id:+sel.value});
+      if(stu&&ft)notify(`Added ${stu.name} (${stu.personId}) to ${ft.name}`);
+      return;
+    }
+    if(a==='ftAddMulti'){
+      const ft=fTeams().find(x=>x.id===+v);
+      if(!ft)return;
+      const available=roster.filter(p=>p.active&&!ft.members.includes(p.id)).sort(byNameId);
+      form('Add students to '+ft.name,
+        textField('ftSearch','Search student by name or ID','','placeholder="Type name or ID…" autocomplete="off"','search')+
+        `<fieldset id="ftPickList"><legend>Select students (${available.length} available)</legend>${available.map(p=>`<label class="check" data-label="${esc((p.name+' '+p.personId).toLowerCase())}"><input type="checkbox" name="stu" value="${p.id}"> ${esc(p.name)} · ${esc(p.personId)} <small class="muted">(${groups[groupOn(p,data.today)]})</small></label>`).join('')}</fieldset>`,
+        async(_,fd)=>{
+          const ids=fd.getAll('stu').map(Number).filter(Boolean);
+          if(!ids.length)throw Error('Select at least one student.');
+          await api('fashion-team',{action:'add_members',team_id:ft.id,student_ids:ids});
+          notify(`Added ${ids.length} student(s) to ${ft.name}`);
+        },'Add selected');
+      const sBox=$('smartForm').elements.ftSearch;
+      if(sBox)sBox.oninput=()=>{
+        const q=sBox.value.trim().toLowerCase();
+        for(const lbl of $('ftPickList').querySelectorAll('label.check')){
+          lbl.style.display=!q||lbl.dataset.label.includes(q)?'':'none';
+        }
+      };
+      return;
     }
     if(a==='ftRemoveMember'){
       const [tid,uid]=v.split(':').map(Number);
-      if(confirm('Remove this student from Team '+tid+'?'))return act('fashion-team',{action:'remove_member',team_id:tid,student_id:uid});
+      const stu=roster.find(x=>x.id===uid);
+      const ft=fTeams().find(x=>x.id===tid);
+      if(confirm('Remove '+(stu?stu.name:'this student')+' from '+(ft?ft.name:'Team '+tid)+'?')){
+        await act('fashion-team',{action:'remove_member',team_id:tid,student_id:uid});
+        if(stu&&ft)notify(`Removed ${stu.name} from ${ft.name}`);
+      }
       return;
     }
     if(a==='taskScope')return editTask(null,v);
@@ -1427,7 +1508,12 @@ document.addEventListener('click',async e=>{
     if(a==='dailyTeam'){group=v;dailySession='';layout();return drawView()}
     if(a==='smark'){
       const [sId,stuId,val]=v.split(':').map(Number);
-      return act('session-mark',{session_id:sId,action:'one',student:stuId,present:val});
+      const stu=roster.find(x=>x.id===stuId);
+      const ses=(data?.daySessions||[]).find(x=>x.id===sId);
+      const tm=stu?groups[groupOn(stu,activeDate)]:'';
+      await act('session-mark',{session_id:sId,action:'one',student:stuId,present:val});
+      if(stu)notify(`${val?'✓ ':'Removed '}${stu.name} (${stu.personId})${tm?' · '+tm:''} marked ${val?'Present':'Absent'}${ses?.name?' · '+ses.name:''}`);
+      return;
     }
     if(a==='smarkAll'){
       const [sId,val]=v.split(':').map(Number);
